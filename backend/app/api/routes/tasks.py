@@ -28,8 +28,12 @@ async def get_task(
         return TaskResponse(
             task_id=task.id,
             task_type=task_type,
+            title=task.title,
             content=task.content,
             instructions=task.instructions,
+            theme_type=task.theme_type,
+            image_url=task.image_url,
+            questions=task.questions,
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))

@@ -1,62 +1,52 @@
 #!/usr/bin/env python
+"""
+Точка входа для запуска веб-тренажера устного собеседования (Регламент ФИПИ 2027).
+Запускает модульный FastAPI бэкенд (backend.app.main:app).
+"""
 import os
 import sys
-
-proxy_url = "http://UMSU2N:U0sVm3@45.85.162.40:8000"
-
-os.environ["http_proxy"] = proxy_url
-os.environ["https_proxy"] = proxy_url
-os.environ["HTTP_PROXY"] = proxy_url
-os.environ["HTTPS_PROXY"] = proxy_url
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-if BASE_DIR not in sys.path:
-    sys.path.insert(0, BASE_DIR)
-
-import uvicorn
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv("backend/conf.env", override=True)
-load_dotenv("conf.env", override=True)
-load_dotenv(".env", override=True)
-load_dotenv(override=True)
+BASE_DIR = Path(__file__).resolve().parent
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+
+# Загрузка переменных окружения из .env
+load_dotenv(BASE_DIR / ".env", override=True)
+
+# Настройка системных прокси из переменных окружения (если указаны)
+http_proxy = os.getenv("HTTP_PROXY") or os.getenv("http_proxy")
+https_proxy = os.getenv("HTTPS_PROXY") or os.getenv("https_proxy")
+all_proxy = os.getenv("ALL_PROXY") or os.getenv("all_proxy")
+
+if http_proxy:
+    os.environ["HTTP_PROXY"] = http_proxy
+    os.environ["http_proxy"] = http_proxy
+if https_proxy:
+    os.environ["HTTPS_PROXY"] = https_proxy
+    os.environ["https_proxy"] = https_proxy
+if all_proxy:
+    os.environ["ALL_PROXY"] = all_proxy
+    os.environ["all_proxy"] = all_proxy
+
+import uvicorn
 
 if __name__ == "__main__":
     host = os.getenv("HOST", "127.0.0.1")
     port = int(os.getenv("PORT", 8000))
 
-    # region agent log
-    try:
-        import json, time
-        log_entry = {
-            "id": f"log_{int(time.time() * 1000)}",
-            "timestamp": int(time.time() * 1000),
-            "location": "run_server.py:28",
-            "message": "server_start_config",
-            "data": {"host": host, "port": port},
-            "runId": "pre-fix",
-            "hypothesisId": "H1",
-        }
-        log_path = os.path.join(
-            BASE_DIR,
-            ".cursor",
-            "debug.log",
-        )
-        os.makedirs(os.path.dirname(log_path), exist_ok=True)
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
-    # endregion agent log
+    print(f"================================================================")
+    print(f"  Интеллектуальный веб-тренажер устного собеседования (ФИПИ 2027)")
+    print(f"  Запуск сервера: http://{host}:{port}")
+    if https_proxy:
+        print(f"  Сетевой прокси: {https_proxy}")
+    print(f"================================================================")
 
-    print(f"Запуск сервера на http://{host}:{port}")
-    print(f"Откройте браузер и перейдите по адресу: http://{host}:{port}")
-    
     uvicorn.run(
-        "backend.main:app",
+        "backend.app.main:app",
         host=host,
         port=port,
         reload=True,
-        log_level="info"
+        log_level="info",
     )
-

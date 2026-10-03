@@ -2,86 +2,548 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Устное собеседование 9 класс - OnCube</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Интеллектуальный веб-тренажер устного собеседования (ФИПИ 2027)</title>
     <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72;600;1,7..72,400&display=swap" rel="stylesheet">
 </head>
 <body>
-    <div class="container">
-        <header>
-            <h1>Устное собеседование по русскому языку</h1>
-            <p class="subtitle">Подготовка к устному собеседованию для 9 класса</p>
+    <div class="app-layout">
+        <!-- Верхняя панель (Header) -->
+        <header class="app-header">
+            <div class="header-container">
+                <div class="brand">
+                    <div class="brand-icon">🎙️</div>
+                    <div class="brand-info">
+                        <span class="brand-title">Итоговое собеседование</span>
+                        <span class="brand-badge">ФИПИ 2027</span>
+                    </div>
+                </div>
+
+                <nav class="nav-tabs">
+                    <button class="nav-btn active" data-view="exam">Экзамен (17 б.)</button>
+                    <button class="nav-btn" data-view="practice">Тренировка</button>
+                    <button class="nav-btn" data-view="teacher" id="nav-teacher-btn">Кабинет учителя</button>
+                </nav>
+
+                <div class="header-right">
+                    <div class="ai-status" id="ai-status-indicator" title="Статус подключения к Google Gemini AI">
+                        <span class="status-dot online"></span>
+                        <span class="status-label">AI: Онлайн</span>
+                    </div>
+                    <div class="user-pill" id="user-profile-btn" title="Сменить профиль">
+                        <span class="user-role-icon">👤</span>
+                        <span class="user-name" id="header-user-name">Гость</span>
+                    </div>
+                </div>
+            </div>
         </header>
 
-        <main id="main-content">
-            <div class="exam-section">
-                <h2>Выберите тип задания</h2>
-                <div class="task-types">
-                    <button class="task-btn" data-type="reading">Чтение текста</button>
-                    <button class="task-btn" data-type="retelling">Пересказ текста</button>
-                    <button class="task-btn" data-type="monologue">Монолог</button>
-                </div>
-            </div>
+        <!-- Главная рабочая область -->
+        <main class="main-container">
 
-            <div id="task-section" class="task-section hidden">
-                <h2 id="task-title"></h2>
-                <div class="task-content">
-                    <div class="task-instructions">
-                        <h3>Инструкции:</h3>
-                        <p id="instructions"></p>
-                    </div>
-                    <div class="task-text">
-                        <h3>Задание:</h3>
-                        <div id="task-text-content"></div>
-                    </div>
-                </div>
-                
-                <div class="answer-section">
-                    <h3>Ваш ответ (аудиозапись):</h3>
-                    <div class="audio-recorder">
-                        <p id="recording-status" class="recording-status">
-                            Нажмите «Начать запись» и произнесите ответ.
-                        </p>
-                        <div class="audio-recorder-controls">
-                            <button id="start-record-btn" class="record-btn primary">Начать запись</button>
-                            <button id="stop-record-btn" class="record-btn danger" disabled>Остановить</button>
-                            <button id="play-record-btn" class="record-btn" disabled>Прослушать</button>
-                            <button id="clear-record-btn" class="record-btn secondary" disabled>Удалить запись</button>
+            <!-- ================= VIEW 1: ЭКЗАМЕНАЦИОННЫЙ ТРЕК 2027 ================= -->
+            <section id="view-exam" class="app-view active">
+
+                <!-- Этап 0: Выбор варианта и проверка микрофона -->
+                <div id="exam-step-setup" class="exam-step active">
+                    <div class="card intro-card">
+                        <div class="card-header">
+                            <h2>Симулятор экзамена: Итоговое устное собеседование</h2>
+                            <p class="subtitle">Регламент ФИПИ (проект 2027 года) • Максимальный первичный балл: 17 • Зачёт: от 10 баллов</p>
                         </div>
-                        <div class="recording-info">
-                            <span id="recording-timer" class="recording-timer">00:00</span>
+                        <div class="card-body">
+                            <div class="exam-structure-grid">
+                                <div class="structure-item">
+                                    <div class="st-num">1</div>
+                                    <div class="st-info">
+                                        <strong>Задание 1: Чтение текста</strong>
+                                        <span>Выразительное чтение вслух (до 3 баллов)</span>
+                                    </div>
+                                </div>
+                                <div class="structure-item">
+                                    <div class="st-num">2</div>
+                                    <div class="st-info">
+                                        <strong>Задание 2: Беседа по тексту</strong>
+                                        <span>5 вопросов экзаменатора-собеседника (до 5 баллов)</span>
+                                    </div>
+                                </div>
+                                <div class="structure-item">
+                                    <div class="st-num">3</div>
+                                    <div class="st-info">
+                                        <strong>Задание 3: Монолог по выбору</strong>
+                                        <span>Описание фото, повествование или рассуждение (до 3 баллов)</span>
+                                    </div>
+                                </div>
+                                <div class="structure-item highlight">
+                                    <div class="st-num">Р</div>
+                                    <div class="st-info">
+                                        <strong>Грамотность речи (Р1–Р3)</strong>
+                                        <span>Орфоэпия, грамматика, речевые нормы за весь экзамен (до 6 баллов)</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="setup-controls">
+                                <div class="form-group">
+                                    <label for="variant-select"><strong>Выберите экзаменационный вариант:</strong></label>
+                                    <select id="variant-select" class="form-select">
+                                        <option value="1">Вариант 1: Юрий Алексеевич Гагарин</option>
+                                        <option value="2">Вариант 2: Николай Иванович Пирогов</option>
+                                        <option value="3">Вариант 3: Владимир Иванович Даль</option>
+                                        <option value="4">Вариант 4: Софья Васильевна Ковалевская</option>
+                                    </select>
+                                </div>
+
+                                <div class="mic-test-box">
+                                    <div class="mic-header">
+                                        <strong>Проверка микрофона:</strong>
+                                        <span id="mic-status-text">Нажмите для проверки звука</span>
+                                    </div>
+                                    <div class="mic-meter-wrap">
+                                        <div class="mic-meter-bar" id="mic-meter-bar"></div>
+                                    </div>
+                                    <button class="btn btn-secondary btn-sm" id="btn-test-mic">Тест микрофона (3 сек)</button>
+                                </div>
+                            </div>
+
+                            <div class="action-footer">
+                                <button class="btn btn-primary btn-lg" id="btn-start-exam">Начать экзамен 🚀</button>
+                            </div>
                         </div>
-                        <audio id="audio-preview" class="audio-preview hidden" controls></audio>
-                    </div>
-                    <div class="buttons">
-                        <button id="check-btn" class="check-btn" disabled>Отправить на проверку</button>
-                        <button id="new-task-btn" class="new-task-btn">Новое задание</button>
                     </div>
                 </div>
-            </div>
 
-            <div id="result-section" class="result-section hidden">
-                <h2>Результат проверки</h2>
-                <p id="result-task-type" class="result-task-type"></p>
-                <div class="score">
-                    <span class="score-value" id="score"></span>
-                    <span class="score-max" id="max-score"></span>
-                </div>
-                <div class="feedback">
-                    <h3>Обратная связь:</h3>
-                    <p id="feedback-text"></p>
-                </div>
-                <div class="criteria" id="criteria"></div>
-                <button id="back-btn" class="back-btn">Вернуться к заданию</button>
-            </div>
+                <!-- Этап 1: Подготовка к Части 1 (5 минут) -->
+                <div id="exam-step-prep1" class="exam-step">
+                    <div class="card">
+                        <div class="card-header timer-header">
+                            <div>
+                                <span class="step-badge">Подготовка к Части 1</span>
+                                <h2>Подготовка к заданиям 1 и 2</h2>
+                                <p class="text-muted">Ознакомьтесь с текстом для чтения и темами предстоящей беседы</p>
+                            </div>
+                            <div class="timer-badge" id="prep1-timer-badge">
+                                <span class="timer-icon">⏳</span>
+                                <span class="timer-digits" id="prep1-timer">05:00</span>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <div class="reading-material">
+                                <h3 id="prep1-text-title" class="reading-title">Текст для чтения</h3>
+                                <div id="prep1-text-body" class="reading-passage">Загрузка текста...</div>
+                            </div>
 
-            <div id="loading" class="loading hidden">
-                <p>Проверка ответа...</p>
-            </div>
+                            <div class="notice-box">
+                                💡 <strong>Памятка:</strong> Во 2-м задании экзаменатор задаст Вам 5 вопросов по содержанию этого текста и Вашему жизненному опыту. Вопрос 5 доступен для ознакомления прямо сейчас.
+                            </div>
+
+                            <div class="action-footer flex-between">
+                                <span class="timer-note">Вы можете перейти к чтению досрочно, когда почувствуете готовность</span>
+                                <button class="btn btn-primary" id="btn-prep1-ready">Я готов отвечать досрочно →</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Этап 2: Задание 1 — Чтение текста вслух -->
+                <div id="exam-step-reading" class="exam-step">
+                    <div class="card">
+                        <div class="card-header timer-header">
+                            <div>
+                                <span class="step-badge">Задание 1 • 3 балла</span>
+                                <h2>Выразительное чтение текста вслух</h2>
+                                <p class="text-muted">Прочитайте текст вслух чётко, соблюдая интонацию знаков препинания</p>
+                            </div>
+                            <div class="timer-badge active-record" id="reading-record-timer-badge">
+                                <span class="record-dot"></span>
+                                <span class="timer-digits" id="reading-record-timer">00:00</span>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <div class="reading-material exam-reading-box">
+                                <div id="reading-task-content" class="reading-passage exam-passage"></div>
+                            </div>
+
+                            <div class="recorder-panel">
+                                <div class="audio-controls-row">
+                                    <button class="btn btn-record btn-lg" id="btn-reading-record">
+                                        <span class="rec-icon">⏺</span> Начать чтение (Запись)
+                                    </button>
+                                    <button class="btn btn-danger btn-lg hidden" id="btn-reading-stop">
+                                        <span class="rec-icon">⏹</span> Завершить чтение
+                                    </button>
+                                </div>
+                                <p class="recorder-hint" id="reading-recorder-hint">Нажмите «Начать чтение» перед тем, как произнести первое слово</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Этап 3: Задание 2 — Беседа по тексту (5 вопросов) -->
+                <div id="exam-step-dialogue" class="exam-step">
+                    <div class="card">
+                        <div class="card-header">
+                            <div class="step-badge">Задание 2 • 5 баллов (Д1–Д5)</div>
+                            <h2>Беседа с экзаменатором-собеседником</h2>
+                            <p class="text-muted">Ответьте на 5 последовательных вопросов. Давайте полные, связные ответы.</p>
+                            <div class="progress-bar-wrap">
+                                <div class="progress-bar-fill" id="dialogue-progress-fill" style="width: 20%;"></div>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <div class="dialogue-box">
+                                <div class="interlocutor-bubble">
+                                    <div class="interlocutor-avatar">👩‍🏫</div>
+                                    <div class="interlocutor-content">
+                                        <div class="q-number" id="dialogue-q-number">Вопрос 1 из 5</div>
+                                        <div class="q-text" id="dialogue-q-text">Загрузка вопроса...</div>
+                                        <button class="btn btn-secondary btn-sm" id="btn-play-tts">
+                                            🔊 Озвучить вопрос голосом
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="student-answer-box">
+                                    <div class="student-header">
+                                        <span class="student-title">Ваш ответ на вопрос:</span>
+                                        <span class="timer-digits" id="dialogue-record-timer">00:00</span>
+                                    </div>
+                                    <div class="audio-controls-row">
+                                        <button class="btn btn-record" id="btn-dialogue-record">
+                                            <span class="rec-icon">⏺</span> Ответить на вопрос
+                                        </button>
+                                        <button class="btn btn-danger hidden" id="btn-dialogue-stop">
+                                            <span class="rec-icon">⏹</span> Ответ готов (Далее)
+                                        </button>
+                                    </div>
+                                    <p class="recorder-hint" id="dialogue-recorder-hint">Прослушайте или прочитайте вопрос, нажмите «Ответить» и выскажите свою мысль</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Этап 4: Подготовка к Части 2 — Монолог (1 минута) -->
+                <div id="exam-step-prep2" class="exam-step">
+                    <div class="card">
+                        <div class="card-header timer-header">
+                            <div>
+                                <span class="step-badge">Подготовка к Части 2</span>
+                                <h2>Выбор темы монологического высказывания</h2>
+                                <p class="text-muted">Выберите 1 из 3 тем и подготовьте высказывание (не менее 10 фраз)</p>
+                            </div>
+                            <div class="timer-badge" id="prep2-timer-badge">
+                                <span class="timer-icon">⏳</span>
+                                <span class="timer-digits" id="prep2-timer">01:00</span>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <div class="theme-selector-grid" id="theme-selector-grid">
+                                <!-- Темы монолога рендерятся динамически -->
+                            </div>
+
+                            <div class="action-footer flex-between">
+                                <span class="timer-note">Выберите понравившуюся тему и продумайте план ответа</span>
+                                <button class="btn btn-primary" id="btn-prep2-ready">Я готов произнести монолог →</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Этап 5: Задание 3 — Монолог -->
+                <div id="exam-step-monologue" class="exam-step">
+                    <div class="card">
+                        <div class="card-header timer-header">
+                            <div>
+                                <span class="step-badge">Задание 3 • 3 балла</span>
+                                <h2 id="active-mono-title">Монологическое высказывание</h2>
+                                <p class="text-muted">Ваше высказывание должно длиться до 3 минут и содержать не менее 10 фраз</p>
+                            </div>
+                            <div class="timer-badge active-record" id="mono-record-timer-badge">
+                                <span class="record-dot"></span>
+                                <span class="timer-digits" id="mono-record-timer">00:00</span>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <div class="monologue-layout">
+                                <div class="monologue-task-card">
+                                    <div id="mono-photo-container" class="mono-photo-wrap hidden">
+                                        <img id="mono-task-img" src="/static/assets/tasks/rescuer.jpg" alt="Фотография к заданию" class="task-photo">
+                                    </div>
+                                    <div id="mono-task-text" class="mono-plan-text"></div>
+                                </div>
+                            </div>
+
+                            <div class="recorder-panel">
+                                <div class="audio-controls-row">
+                                    <button class="btn btn-record btn-lg" id="btn-mono-record">
+                                        <span class="rec-icon">⏺</span> Начать монолог
+                                    </button>
+                                    <button class="btn btn-danger btn-lg hidden" id="btn-mono-stop">
+                                        <span class="rec-icon">⏹</span> Завершить экзамен
+                                    </button>
+                                </div>
+                                <p class="recorder-hint" id="mono-recorder-hint">Нажмите «Начать монолог» и связно раскройте все пункты плана</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Индикатор обработки ИИ -->
+                <div id="exam-step-analyzing" class="exam-step">
+                    <div class="card text-center">
+                        <div class="card-body py-5">
+                            <div class="spinner-large"></div>
+                            <h2 class="mt-4">Идёт экспертная проверка ответов</h2>
+                            <p class="text-muted">Google Gemini оценивает соблюдение норм ФИПИ 2027, а акустический процессор Silero VAD анализирует темп и паузы...</p>
+                            <div class="eval-steps-status">
+                                <div>✓ Чтение текста обработано</div>
+                                <div>✓ Беседа по 5 вопросам проанализирована</div>
+                                <div>✓ Монолог сопоставлен с критериями</div>
+                                <div>⏳ Подсчёт грамотности речи (Р1–Р3)...</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Этап 6: Официальная ведомость ФИПИ (17 баллов) -->
+                <div id="exam-step-results" class="exam-step">
+                    <div class="card protocol-card" id="printable-protocol">
+                        <div class="protocol-header">
+                            <div class="protocol-title-box">
+                                <span class="protocol-sup">ФИПИ • Итоговое устное собеседование по русскому языку (ОГЭ 9 класс)</span>
+                                <h1>ЭКЗАМЕНАЦИОННАЯ ВЕДОМОСТЬ (ПРОТОКОЛ)</h1>
+                                <div class="protocol-meta">
+                                    <span>Экзаменуемый: <strong id="res-student-name">—</strong></span>
+                                    <span>Класс: <strong id="res-student-class">—</strong></span>
+                                    <span>Вариант: <strong id="res-variant-num">1</strong></span>
+                                    <span>Дата: <strong id="res-exam-date">—</strong></span>
+                                </div>
+                            </div>
+                            <div class="verdict-box" id="res-verdict-box">
+                                <div class="verdict-score"><span id="res-total-score">0</span> / 17</div>
+                                <div class="verdict-label" id="res-verdict-badge">ЗАЧЁТ</div>
+                                <div class="verdict-sub">Порог зачёта: 10 баллов</div>
+                            </div>
+                        </div>
+
+                        <div class="protocol-body">
+                            <!-- Таблица критериев ФИПИ -->
+                            <h3 class="section-title">1. Официальная разбалловка по критериям ФИПИ 2027</h3>
+                            <div class="table-responsive">
+                                <table class="fipi-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Задание / Критерий</th>
+                                            <th>Критерий оценивания</th>
+                                            <th>Макс.</th>
+                                            <th>Балл</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="fipi-table-body">
+                                        <!-- Заполняется динамически -->
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <!-- Акустический профиль речи (DSP) -->
+                            <h3 class="section-title mt-4">2. Акустический профиль речи (Silero VAD & Pitch)</h3>
+                            <div class="dsp-metrics-grid" id="res-dsp-grid">
+                                <div class="dsp-metric-card">
+                                    <div class="d-label">Темп чтения</div>
+                                    <div class="d-value" id="dsp-wpm">— сл/мин</div>
+                                    <div class="d-sub" id="dsp-wpm-status">Норма ФИПИ: 100–120</div>
+                                </div>
+                                <div class="dsp-metric-card">
+                                    <div class="d-label">Обоснованность пауз</div>
+                                    <div class="d-value" id="dsp-pauses">— %</div>
+                                    <div class="d-sub">Соответствие пунктуации</div>
+                                </div>
+                                <div class="dsp-metric-card">
+                                    <div class="d-label">Чистая речь</div>
+                                    <div class="d-value" id="dsp-speech-time">— сек</div>
+                                    <div class="d-sub">Без задержек и заминок</div>
+                                </div>
+                            </div>
+
+                            <!-- Аудиозаписи ответов -->
+                            <h3 class="section-title mt-4 no-print">3. Аудиозаписи ответов экзаменуемого</h3>
+                            <div class="audio-recordings-list no-print" id="res-audio-list">
+                                <!-- Список плееров -->
+                            </div>
+
+                            <!-- Рекомендации эксперта -->
+                            <h3 class="section-title mt-4">4. Экспертное заключение и рекомендации</h3>
+                            <div class="feedback-card" id="res-general-feedback">
+                                Загрузка заключения...
+                            </div>
+                        </div>
+
+                        <div class="protocol-footer no-print">
+                            <button class="btn btn-secondary" id="btn-print-protocol">🖨️ Печать ведомости / PDF</button>
+                            <button class="btn btn-primary" id="btn-new-exam">Пройти экзамен снова ↺</button>
+                        </div>
+                    </div>
+                </div>
+
+            </section>
+
+
+            <!-- ================= VIEW 2: ТРЕНИРОВКА ОТДЕЛЬНЫХ ЗАДАНИЙ ================= -->
+            <section id="view-practice" class="app-view">
+                <div class="card">
+                    <div class="card-header">
+                        <h2>Режим свободной тренировки</h2>
+                        <p class="subtitle">Отрабатывайте отдельные задания без ограничений по времени с мгновенным разбором ИИ</p>
+                    </div>
+                    <div class="card-body">
+                        <div class="task-tabs-row">
+                            <button class="task-tab-btn active" data-practice-type="reading">Чтение текста</button>
+                            <button class="task-tab-btn" data-practice-type="dialogue">Беседа по вопросам</button>
+                            <button class="task-tab-btn" data-practice-type="monologue">Монолог</button>
+                        </div>
+
+                        <div class="practice-task-container mt-4" id="practice-task-container">
+                            <div class="practice-box">
+                                <h3 id="practice-title">Загрузка задания...</h3>
+                                <div id="practice-content" class="reading-passage my-3"></div>
+                                <div class="audio-controls-row">
+                                    <button class="btn btn-record" id="btn-practice-record">⏺ Начать запись ответа</button>
+                                    <button class="btn btn-danger hidden" id="btn-practice-stop">⏹ Завершить и отправить</button>
+                                </div>
+                                <span class="timer-digits mt-2 inline-block" id="practice-timer">00:00</span>
+                            </div>
+
+                            <div id="practice-result" class="practice-result-box hidden mt-4">
+                                <h4>Результат проверки:</h4>
+                                <div id="practice-result-content"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+
+            <!-- ================= VIEW 3: ПАНЕЛЬ УЧИТЕЛЯ ================= -->
+            <section id="view-teacher" class="app-view">
+                <div class="card">
+                    <div class="card-header flex-between">
+                        <div>
+                            <h2>Журнал экзаменов преподавателя</h2>
+                            <p class="subtitle">Статистика классов, проверка аудиозаписей учеников и ручная корректировка баллов</p>
+                        </div>
+                        <button class="btn btn-secondary btn-sm" id="btn-refresh-teacher">Обновить журнал ↺</button>
+                    </div>
+                    <div class="card-body">
+                        <!-- Сводка по классам -->
+                        <div class="classes-summary-grid" id="teacher-classes-grid">
+                            <!-- Карточки классов -->
+                        </div>
+
+                        <!-- Фильтр и список сессий -->
+                        <div class="table-controls-row mt-4">
+                            <div class="filter-group">
+                                <label for="filter-class">Фильтр по классу:</label>
+                                <select id="filter-class" class="form-select sm">
+                                    <option value="">Все классы</option>
+                                </select>
+                            </div>
+                            <div class="filter-group">
+                                <label for="filter-status">Статус:</label>
+                                <select id="filter-status" class="form-select sm">
+                                    <option value="">Все статусы</option>
+                                    <option value="completed">Завершенные</option>
+                                    <option value="in_progress">В процессе</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="table-responsive mt-3">
+                            <table class="teacher-table">
+                                <thead>
+                                    <tr>
+                                        <th>Дата</th>
+                                        <th>Ученик</th>
+                                        <th>Класс</th>
+                                        <th>Вариант</th>
+                                        <th>Балл</th>
+                                        <th>Вердикт</th>
+                                        <th>Действия</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="teacher-sessions-table">
+                                    <tr><td colspan="7" class="text-center py-4">Загрузка журнала...</td></tr>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
         </main>
+
+        <!-- Модальное окно авторизации / смены профиля -->
+        <div class="modal-overlay hidden" id="auth-modal">
+            <div class="modal-window">
+                <div class="modal-header">
+                    <h3>Вход в систему тренажера</h3>
+                    <button class="modal-close" id="btn-close-auth">✕</button>
+                </div>
+                <div class="modal-body">
+                    <div class="auth-tabs">
+                        <button class="auth-tab-btn active" data-auth-tab="student">Ученик (Быстрый вход)</button>
+                        <button class="auth-tab-btn" data-auth-tab="teacher">Преподаватель</button>
+                    </div>
+
+                    <!-- Форма ученика -->
+                    <form id="student-login-form" class="auth-form active">
+                        <p class="text-muted small mb-3">Введите Ваши фамилию, имя и класс для сохранения результатов в школьном журнале</p>
+                        <div class="form-group">
+                            <label>Фамилия и Имя:</label>
+                            <input type="text" id="student-name-input" class="form-input" placeholder="например: Иванов Иван" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Класс:</label>
+                            <input type="text" id="student-class-input" class="form-input" placeholder="например: 9-А" required>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-full mt-3">Войти и начать</button>
+                    </form>
+
+                    <!-- Форма учителя -->
+                    <form id="teacher-login-form" class="auth-form">
+                        <p class="text-muted small mb-3">Вход в панель учителя для просмотра журнала и аудиозаписей</p>
+                        <div class="form-group">
+                            <label>Логин:</label>
+                            <input type="text" id="teacher-login-input" class="form-input" value="teacher" required>
+                        </div>
+                        <div class="form-group">
+                            <label>Пароль:</label>
+                            <input type="password" id="teacher-pass-input" class="form-input" placeholder="Пароль (teacher123)" required>
+                        </div>
+                        <button type="submit" class="btn btn-primary w-full mt-3">Войти как учитель</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- Модальное окно детального просмотра работы учителя -->
+        <div class="modal-overlay hidden" id="teacher-review-modal">
+            <div class="modal-window modal-lg">
+                <div class="modal-header">
+                    <h3 id="review-modal-title">Протокол работы ученика</h3>
+                    <button class="modal-close" id="btn-close-review">✕</button>
+                </div>
+                <div class="modal-body" id="review-modal-body">
+                    <!-- Заполняется динамически -->
+                </div>
+            </div>
+        </div>
+
     </div>
 
     <script src="script.js"></script>
 </body>
 </html>
-

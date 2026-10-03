@@ -103,9 +103,11 @@ class DSPAnalyzer:
         self,
         audio_bytes: bytes,
         task_content: str = "",
+        transcript: str = "",
         mime_type: str = "audio/webm",
+        task_type: str = "reading",
     ) -> DSPMetrics:
-        """Полный акустический и просодический анализ аудиозаписи"""
+        """Полный акустический и просодический анализ аудиозаписи с честным расчетом темпа"""
         audio, sr = self._decode_audio(audio_bytes, mime_type)
         total_duration = len(audio) / sr if sr > 0 else 0.0
 
@@ -114,26 +116,45 @@ class DSPAnalyzer:
 
         # 1. Silero VAD: детекция речи и пауз
         speech_dur, pause_dur, raw_pauses = self._detect_vad(audio, sr)
-
-        # 2. Анализ текста и подсчет темпа (WPM / SPM)
-        word_count = max(1, len(re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]+", task_content)))
-        syllables_count = sum(1 for ch in task_content if ch in VOWELS_RU)
-
         effective_speech_sec = max(0.5, speech_dur)
-        wpm = round((word_count / effective_speech_sec) * 60, 1)
-        spm = round((syllables_count / effective_speech_sec) * 60, 1) if syllables_count > 0 else 0.0
+
+        # 2. Честный расчет темпа речи (WPM / SPM)
+        if transcript and transcript.strip():
+            spoken_words = re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]+", transcript)
+            word_count = max(1, len(spoken_words))
+            syllables_count = sum(1 for ch in transcript if ch in VOWELS_RU)
+            wpm = round((word_count / effective_speech_sec) * 60, 1)
+            spm = round((syllables_count / effective_speech_sec) * 60, 1) if syllables_count > 0 else 0.0
+            orthoepy_matches = self._match_orthoepy(transcript)
+        elif task_type == "reading" and task_content:
+            raw_words = re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]+", task_content)
+            total_words = max(1, len(raw_words))
+            # Если ученик прочитал часть текста за небольшое время, не делим весь текст на секунды
+            expected_read_sec = (total_words / 115.0) * 60.0
+            progress = min(1.0, speech_dur / max(1.0, expected_read_sec))
+            est_words = max(1, int(total_words * progress))
+            wpm = round((est_words / effective_speech_sec) * 60, 1)
+            # Ограничиваем естественным диапазоном при отсутствии точной расшифровки
+            wpm = max(40.0, min(180.0, wpm))
+            syllables_count = int(est_words * 2.3)
+            spm = round((syllables_count / effective_speech_sec) * 60, 1)
+            orthoepy_matches = self._match_orthoepy(task_content)
+        else:
+            # Для спонтанной речи без расшифровки: ~1.7 слова в секунду активной речи
+            est_words = max(1, int(speech_dur * 1.7))
+            wpm = round((est_words / effective_speech_sec) * 60, 1)
+            wpm = max(50.0, min(160.0, wpm))
+            spm = round(wpm * 2.3, 1)
+            orthoepy_matches = []
 
         tempo_status, tempo_score, tempo_msg = self._evaluate_tempo(wpm)
 
         # 3. Анализ обоснованности пауз (сопоставление с пунктуацией)
-        punct_count = len(re.findall(r"[,.!?:;—–-]", task_content))
+        punct_count = len(re.findall(r"[,.!?:;—–-]", task_content or transcript))
         classified_pauses, just_cnt, unjust_cnt, just_pct = self._classify_pauses(raw_pauses, punct_count)
 
         # 4. Анализ интонационного контура (F0 Pitch)
         pitch_contour, mean_f0, intonation_status = self._extract_pitch(audio, sr)
-
-        # 5. Сверка с орфоэпическим словарем ФИПИ
-        orthoepy_matches = self._match_orthoepy(task_content)
 
         speech_ratio = round((speech_dur / max(0.001, total_duration)) * 100, 1)
 
@@ -165,8 +186,25 @@ class DSPAnalyzer:
         )
 
     def _decode_audio(self, audio_bytes: bytes, mime_type: str) -> Tuple[np.ndarray, int]:
-        """Универсальное декодирование аудио в 16 кГц моно float32"""
-        # Сначала пробуем soundfile
+        """Универсальное декодирование аудио в 16 кГц моно float32 (WebM, Opus, MP3, WAV)"""
+        # 1. Сначала пробуем PyAV (полная поддержка WebM/Opus из браузера)
+        try:
+            import av
+            container = av.open(io.BytesIO(audio_bytes))
+            if container.streams.audio:
+                stream = container.streams.audio[0]
+                resampler = av.AudioResampler(format="fltp", layout="mono", rate=TARGET_SR)
+                frames = []
+                for frame in container.decode(stream):
+                    for r in resampler.resample(frame):
+                        frames.append(r.to_ndarray())
+                if frames:
+                    audio = np.concatenate(frames, axis=1).squeeze()
+                    return audio.astype(np.float32), TARGET_SR
+        except Exception:
+            pass
+
+        # 2. Пробуем soundfile
         try:
             bio = io.BytesIO(audio_bytes)
             data, sr = sf.read(bio, dtype="float32")
@@ -179,7 +217,7 @@ class DSPAnalyzer:
         except Exception:
             pass
 
-        # Пробуем стандартный wave
+        # 3. Пробуем стандартный wave
         try:
             bio = io.BytesIO(audio_bytes)
             with wave.open(bio, "rb") as wf:
@@ -204,10 +242,10 @@ class DSPAnalyzer:
                 sr = TARGET_SR
 
             return samples, sr
-        except Exception as e:
-            logger.warning(f"Не удалось декодировать аудио стандартными средствами: {e}")
+        except Exception:
+            pass
 
-        # Fallback: эвристическая попытка интерпретации как 16-битный PCM
+        # 4. Fallback: эвристическая попытка интерпретации как 16-битный PCM
         try:
             samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
             return samples, TARGET_SR
