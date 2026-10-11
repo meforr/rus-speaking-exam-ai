@@ -47,3 +47,4 @@ graphify-out/
 # OS files
 .DS_Store
 Thumbs.db
+/.ag_dump
