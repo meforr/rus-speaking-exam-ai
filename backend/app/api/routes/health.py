@@ -9,9 +9,11 @@ router = APIRouter()
 async def health(
     ai_evaluator: AIEvaluator = Depends(get_ai_evaluator),
 ):
-    """Проверка работоспособности API и доступности Gemini AI"""
+    """Проверка работоспособности API и настройки выбранного AI"""
     return {
         "status": "ok",
         "ai_available": ai_evaluator.is_available(),
-        "ai_provider": "Google Gemini",
+        "ai_provider": ai_evaluator.provider_name,
+        "ai_model": ai_evaluator.model_name,
+        "ai_configured": ai_evaluator.is_available(),
     }

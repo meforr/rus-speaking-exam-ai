@@ -48,3 +48,11 @@ graphify-out/
 .DS_Store
 Thumbs.db
 /.ag_dump
+/.playwright-cli
+/AGENT-INFO
+/output/playwright
+/tests
+AGENT-INFO/РУ-9-ДЕМО-ИС.pdf
+/AGENT-INFO
+/AGENT-INFO
+AGENT-INFO/Plans.md

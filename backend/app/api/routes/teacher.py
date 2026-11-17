@@ -28,7 +28,7 @@ async def get_teacher_classes(
     # Список уникальных классов
     result = await db.execute(
         select(User.class_name, func.count(User.id))
-        .where(User.role == "student", User.class_name.isnot(None))
+        .where(User.role == "student", User.school_id == current_teacher["school_id"], User.class_name.isnot(None))
         .group_by(User.class_name)
     )
     class_stats = []
@@ -38,7 +38,7 @@ async def get_teacher_classes(
         sess_res = await db.execute(
             select(func.count(ExamSession.id), func.sum(ExamSession.is_passed))
             .join(User, User.id == ExamSession.student_id)
-            .where(User.class_name == c_name, ExamSession.status == "completed")
+            .where(User.school_id == current_teacher["school_id"], User.class_name == c_name, ExamSession.status == "completed")
         )
         sess_data = sess_res.first()
         total_exams = sess_data[0] or 0
@@ -68,12 +68,14 @@ async def get_teacher_sessions(
     """Журнал экзаменационных сессий для преподавателя с фильтрацией"""
     query = (
         select(ExamSession)
+        .join(User, User.id == ExamSession.student_id)
+        .where(User.school_id == current_teacher["school_id"], User.role == "student")
         .options(selectinload(ExamSession.student))
         .order_by(ExamSession.started_at.desc())
     )
 
     if class_name:
-        query = query.join(User).where(User.class_name == class_name)
+        query = query.where(User.class_name == class_name)
     if status:
         query = query.where(ExamSession.status == status)
 
@@ -111,11 +113,12 @@ async def get_teacher_session_detail(
     """Детальный протокол экзамена ученика с записями аудио каждого задания"""
     result = await db.execute(
         select(ExamSession)
+        .join(User, User.id == ExamSession.student_id)
         .options(
             selectinload(ExamSession.student),
             selectinload(ExamSession.attempts).selectinload(TaskAttempt.dialogue_answers),
         )
-        .where(ExamSession.id == session_id)
+        .where(ExamSession.id == session_id, User.school_id == current_teacher["school_id"], User.role == "student")
     )
     s = result.scalar_one_or_none()
     if not s:
@@ -181,7 +184,10 @@ async def override_teacher_score(
     current_teacher: dict = Depends(require_teacher),
 ):
     """Корректировка баллов и вердикта преподавателем вручную"""
-    result = await db.execute(select(ExamSession).where(ExamSession.id == session_id))
+    result = await db.execute(
+        select(ExamSession).join(User, User.id == ExamSession.student_id)
+        .where(ExamSession.id == session_id, User.school_id == current_teacher["school_id"], User.role == "student")
+    )
     s = result.scalar_one_or_none()
     if not s:
         raise HTTPException(status_code=404, detail="Сессия не найдена")

@@ -1,8 +1,9 @@
+import asyncio
 import datetime
 import json
 import logging
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,10 +13,13 @@ from backend.app.core.database import get_db, ExamSession, TaskAttempt, User
 from backend.app.api.deps import (
     get_task_repository,
     get_ai_evaluator,
-    get_current_user_optional,
+    get_current_user,
+    accessible_exam,
+    get_storage_service,
 )
 from backend.app.services.task_repository import TaskRepository
 from backend.app.services.ai_evaluator import AIEvaluator
+from backend.app.services.storage_service import StorageService
 
 logger = logging.getLogger("exam_routes")
 router = APIRouter(prefix="/exam", tags=["exam"])
@@ -34,33 +38,16 @@ async def start_exam_session(
     req: StartExamRequest,
     db: AsyncSession = Depends(get_db),
     repo: TaskRepository = Depends(get_task_repository),
-    user: Optional[dict] = Depends(get_current_user_optional),
+    user: dict = Depends(get_current_user),
 ):
     """Начать новую сквозную экзаменационную сессию по регламенту ФИПИ 2027 года"""
     variant_id = req.variant_id or 1
     if variant_id < 1 or variant_id > 4:
         variant_id = 1
 
-    # Получаем или создаем анонимного ученика, если не авторизован
-    student_id = 1
-    if user and user.get("sub"):
-        student_id = int(user["sub"])
-    else:
-        # Проверяем наличие гостевого ученика
-        res = await db.execute(select(User).where(User.username == "guest_student"))
-        guest = res.scalar_one_or_none()
-        if not guest:
-            guest = User(
-                username="guest_student",
-                password_hash="guest",
-                full_name="Гость (Экзаменуемый)",
-                role="student",
-                class_name="9-Класс",
-            )
-            db.add(guest)
-            await db.commit()
-            await db.refresh(guest)
-        student_id = guest.id
+    if not user.get("school_id"):
+        raise HTTPException(status_code=403, detail="Выберите школу и войдите заново.")
+    student_id = user["id"]
 
     session = ExamSession(
         student_id=student_id,
@@ -78,7 +65,7 @@ async def start_exam_session(
     # Получаем задания для этого варианта
     reading_task = repo.get_task("reading", variant_id)
     dialogue_task = repo.get_task("dialogue", variant_id)
-    all_monologues = repo.get_tasks_by_type("monologue")
+    all_monologues = repo.get_monologue_options()
 
     return {
         "session_id": session.id,
@@ -96,8 +83,10 @@ async def start_exam_session(
 async def get_exam_session(
     session_id: str,
     db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
 ):
     """Получить статус и результаты экзаменационной сессии"""
+    await accessible_exam(db, session_id, user)
     result = await db.execute(
         select(ExamSession)
         .options(selectinload(ExamSession.attempts), selectinload(ExamSession.student))
@@ -143,10 +132,35 @@ async def get_exam_session(
         "is_passed": session.is_passed,
         "scores_breakdown": scores_breakdown,
         "feedback": feedback_data,
+        "full_recording_url": feedback_data.get("full_recording_url"),
         "attempts": attempts_data,
         "teacher_comment": session.teacher_comment,
         "teacher_overridden": session.teacher_overridden,
     }
+
+
+@router.post("/{session_id}/recording")
+async def save_exam_recording(
+    session_id: str,
+    audio: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    storage: StorageService = Depends(get_storage_service),
+    user: dict = Depends(get_current_user),
+):
+    """Сохранить непрерывную запись экзамена без изменения схемы базы."""
+    session = await accessible_exam(db, session_id, user, write=True)
+    audio_bytes = await audio.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Передан пустой аудиофайл")
+    audio_mime = (audio.content_type or "audio/webm").split(";")[0].lower().strip()
+    extension = {"audio/ogg": "ogg", "audio/mp4": "m4a", "audio/wav": "wav"}.get(audio_mime, "webm")
+    path = await storage.save_recording(session.id, "full_exam", audio_bytes, extension=extension)
+    recording_url = f"/recordings/{path}"
+    metadata = json.loads(session.feedback_json or "{}")
+    metadata.update(full_recording_url=recording_url, full_recording_mime=audio_mime)
+    session.feedback_json = json.dumps(metadata, ensure_ascii=False)
+    await db.commit()
+    return {"status": "success", "session_id": session.id, "full_recording_url": recording_url}
 
 
 @router.post("/{session_id}/finalize")
@@ -154,8 +168,11 @@ async def finalize_exam_session(
     session_id: str,
     db: AsyncSession = Depends(get_db),
     ai_evaluator: AIEvaluator = Depends(get_ai_evaluator),
+    storage: StorageService = Depends(get_storage_service),
+    user: dict = Depends(get_current_user),
 ):
     """Завершить экзамен, рассчитать итоговые баллы и грамотность речи (Р1-Р3)"""
+    await accessible_exam(db, session_id, user, write=True)
     result = await db.execute(
         select(ExamSession)
         .options(selectinload(ExamSession.attempts), selectinload(ExamSession.student))
@@ -171,7 +188,7 @@ async def finalize_exam_session(
     transcripts = []
 
     for att in session.attempts:
-        if att.transcript:
+        if att.task_type in {"reading", "dialogue", "monologue"} and (att.transcript or "").strip():
             transcripts.append({"task": att.task_type, "text": att.transcript})
 
         if att.task_type == "reading":
@@ -181,19 +198,37 @@ async def finalize_exam_session(
         elif att.task_type == "monologue":
             monologue_score = max(monologue_score, att.score)
 
-    # Оцениваем грамотность речи (Р1-Р3) через Gemini
-    speech_norms_score = 6
+    metadata = json.loads(session.feedback_json or "{}")
+    # Если не начаты два из трёх заданий, по всем критериям грамотности ставится 0.
+    speech_norms_score = 0
     speech_norms_data = {
-        "r1_orthoepy": 2,
-        "r2_grammar": 2,
-        "r3_speech": 2,
-        "feedback": "Соблюдены орфоэпические, грамматические и речевые нормы.",
+        "score": 0,
+        "max_score": 6,
+        "criteria": {
+            code: {"score": 0, "max_score": 2}
+            for code in ("Р1", "Р2", "Р3")
+        },
+        "feedback": "Выполнено менее двух заданий: по условию ФИПИ грамотность речи оценивается в 0 баллов.",
     }
 
-    if transcripts and ai_evaluator.is_available():
+    if len({item["task"] for item in transcripts}) >= 2:
+        recording_url = metadata.get("full_recording_url", "")
+        path = storage.get_file_path(recording_url.removeprefix("/recordings/")) if recording_url else None
+        if not path:
+            raise HTTPException(status_code=409, detail="Для проверки грамотности, включая орфоэпию, загрузите полную аудиозапись экзамена.")
+        if not ai_evaluator.is_available():
+            raise HTTPException(status_code=503, detail="AI-сервис недоступен. Результаты сохранены; повторите завершение экзамена позже.")
         try:
-            eval_res = await ai_evaluator.evaluate_speech_norms(transcripts)
-            speech_norms_score = eval_res.get("score", 6)
+            recording_bytes = await asyncio.to_thread(path.read_bytes)
+            if not recording_bytes:
+                raise ValueError("Полная аудиозапись пуста")
+            eval_res = await ai_evaluator.evaluate_speech_norms(
+                transcripts, audio_bytes=recording_bytes,
+                audio_mime=metadata.get("full_recording_mime", "audio/webm"),
+            )
+            speech_norms_score = eval_res.get("score")
+            if type(speech_norms_score) is not int or not 0 <= speech_norms_score <= 6:
+                raise ValueError("AI-сервис не вернул корректную оценку грамотности")
             speech_norms_data = {
                 "score": speech_norms_score,
                 "max_score": 6,
@@ -202,8 +237,8 @@ async def finalize_exam_session(
                 "orthoepy_notes": eval_res.get("orthoepy_notes", []),
             }
         except Exception as e:
-            logger.warning(f"Ошибка при оценке грамотности речи: {e}. Применен базовый расчет.")
-            speech_norms_score = 5
+            logger.warning("Ошибка при оценке грамотности речи: %s", e)
+            raise HTTPException(status_code=503, detail="Не удалось проверить грамотность речи. Результаты сохранены; повторите завершение экзамена.") from e
 
     total_score = reading_score + dialogue_score + monologue_score + speech_norms_score
     is_passed = total_score >= 10
@@ -225,7 +260,7 @@ async def finalize_exam_session(
     session.status = "completed"
     session.completed_at = datetime.datetime.utcnow()
     session.scores_json = json.dumps(scores_breakdown, ensure_ascii=False)
-    session.feedback_json = json.dumps(speech_norms_data, ensure_ascii=False)
+    session.feedback_json = json.dumps({**metadata, **speech_norms_data}, ensure_ascii=False)
 
     await db.commit()
     await db.refresh(session)

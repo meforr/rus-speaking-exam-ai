@@ -4,7 +4,8 @@ import logging
 import math
 import os
 import re
-import wave
+import shutil
+import subprocess
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -20,7 +21,19 @@ logger = logging.getLogger("dsp_analyzer")
 
 TARGET_SR = 16000
 VAD_FRAME_SIZE = 512  # 32 ms at 16 kHz
+# Технический фильтр VAD, не критерий оценивания ФИПИ.
+VAD_THRESHOLD = 0.5
+MIN_SPEECH_DURATION_SEC = 0.25
+DECODE_TIMEOUT_SEC = 30
 VOWELS_RU = set("аеёиоуыэюяАЕЁИОУЫЭЮЯ")
+
+
+class AudioDecodeError(ValueError):
+    """Запись повреждена или не содержит декодируемого аудио."""
+
+
+class AudioAnalysisUnavailableError(RuntimeError):
+    """Необходимый декодер или модель VAD недоступны."""
 
 
 @dataclass
@@ -60,6 +73,20 @@ class DSPMetrics:
     intonation_status: str
     orthoepy_matches: List[Dict[str, Any]]
     summary: str
+    speech_detected: bool = False
+
+
+@dataclass
+class AudioInspection:
+    audio: np.ndarray
+    sample_rate: int
+    speech_duration: float
+    pause_duration: float
+    pauses: List[Dict[str, float]]
+
+    @property
+    def speech_detected(self) -> bool:
+        return self.speech_duration >= MIN_SPEECH_DURATION_SEC
 
 
 class DSPAnalyzer:
@@ -99,6 +126,12 @@ class DSPAnalyzer:
             logger.error(f"Ошибка загрузки орфоэпического словника: {e}")
             self.orthoepy_dict = []
 
+    def inspect_audio(self, audio_bytes: bytes, mime_type: str = "audio/webm") -> AudioInspection:
+        """Декодирование и VAD до AI; результат используется для последующего анализа."""
+        audio, sr = self._decode_audio(audio_bytes, mime_type)
+        speech, pause, segments = self._detect_vad(audio, sr)
+        return AudioInspection(audio, sr, speech, pause, segments)
+
     def analyze(
         self,
         audio_bytes: bytes,
@@ -106,16 +139,17 @@ class DSPAnalyzer:
         transcript: str = "",
         mime_type: str = "audio/webm",
         task_type: str = "reading",
+        inspection: Optional[AudioInspection] = None,
     ) -> DSPMetrics:
         """Полный акустический и просодический анализ аудиозаписи с честным расчетом темпа"""
-        audio, sr = self._decode_audio(audio_bytes, mime_type)
+        inspected = inspection if inspection is not None else self.inspect_audio(audio_bytes, mime_type)
+        audio, sr = inspected.audio, inspected.sample_rate
         total_duration = len(audio) / sr if sr > 0 else 0.0
 
-        if len(audio) == 0 or total_duration < 0.2:
-            return self._empty_metrics()
-
         # 1. Silero VAD: детекция речи и пауз
-        speech_dur, pause_dur, raw_pauses = self._detect_vad(audio, sr)
+        speech_dur, pause_dur, raw_pauses = inspected.speech_duration, inspected.pause_duration, inspected.pauses
+        if not inspected.speech_detected:
+            return self._empty_metrics(total_duration, speech_dur, raw_pauses)
         effective_speech_sec = max(0.5, speech_dur)
 
         # 2. Честный расчет темпа речи (WPM / SPM)
@@ -126,28 +160,15 @@ class DSPAnalyzer:
             wpm = round((word_count / effective_speech_sec) * 60, 1)
             spm = round((syllables_count / effective_speech_sec) * 60, 1) if syllables_count > 0 else 0.0
             orthoepy_matches = self._match_orthoepy(transcript)
-        elif task_type == "reading" and task_content:
-            raw_words = re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]+", task_content)
-            total_words = max(1, len(raw_words))
-            # Если ученик прочитал часть текста за небольшое время, не делим весь текст на секунды
-            expected_read_sec = (total_words / 115.0) * 60.0
-            progress = min(1.0, speech_dur / max(1.0, expected_read_sec))
-            est_words = max(1, int(total_words * progress))
-            wpm = round((est_words / effective_speech_sec) * 60, 1)
-            # Ограничиваем естественным диапазоном при отсутствии точной расшифровки
-            wpm = max(40.0, min(180.0, wpm))
-            syllables_count = int(est_words * 2.3)
-            spm = round((syllables_count / effective_speech_sec) * 60, 1)
-            orthoepy_matches = self._match_orthoepy(task_content)
         else:
-            # Для спонтанной речи без расшифровки: ~1.7 слова в секунду активной речи
-            est_words = max(1, int(speech_dur * 1.7))
-            wpm = round((est_words / effective_speech_sec) * 60, 1)
-            wpm = max(50.0, min(160.0, wpm))
-            spm = round(wpm * 2.3, 1)
+            # Исходный текст не является свидетельством произнесённых слов.
+            wpm = spm = 0.0
             orthoepy_matches = []
 
-        tempo_status, tempo_score, tempo_msg = self._evaluate_tempo(wpm)
+        if transcript and transcript.strip():
+            tempo_status, tempo_score, tempo_msg = self._evaluate_tempo(wpm)
+        else:
+            tempo_status, tempo_score, tempo_msg = "не определен", 0, "Для расчёта темпа нужна расшифровка речи."
 
         # 3. Анализ обоснованности пауз (сопоставление с пунктуацией)
         punct_count = len(re.findall(r"[,.!?:;—–-]", task_content or transcript))
@@ -183,74 +204,40 @@ class DSPAnalyzer:
             intonation_status=intonation_status,
             orthoepy_matches=orthoepy_matches,
             summary=summary,
+            speech_detected=True,
         )
 
     def _decode_audio(self, audio_bytes: bytes, mime_type: str) -> Tuple[np.ndarray, int]:
-        """Универсальное декодирование аудио в 16 кГц моно float32 (WebM, Opus, MP3, WAV)"""
-        # 1. Сначала пробуем PyAV (полная поддержка WebM/Opus из браузера)
+        """Декодирование контейнера, без интерпретации сжатых байтов как PCM."""
         try:
-            import av
-            container = av.open(io.BytesIO(audio_bytes))
-            if container.streams.audio:
-                stream = container.streams.audio[0]
-                resampler = av.AudioResampler(format="fltp", layout="mono", rate=TARGET_SR)
-                frames = []
-                for frame in container.decode(stream):
-                    for r in resampler.resample(frame):
-                        frames.append(r.to_ndarray())
-                if frames:
-                    audio = np.concatenate(frames, axis=1).squeeze()
-                    return audio.astype(np.float32), TARGET_SR
-        except Exception:
-            pass
-
-        # 2. Пробуем soundfile
-        try:
-            bio = io.BytesIO(audio_bytes)
-            data, sr = sf.read(bio, dtype="float32")
-            if data.ndim > 1:
-                data = np.mean(data, axis=1)
-            if sr != TARGET_SR and sr > 0:
-                data = self._resample(data, sr, TARGET_SR)
-                sr = TARGET_SR
-            return data, sr
-        except Exception:
-            pass
-
-        # 3. Пробуем стандартный wave
-        try:
-            bio = io.BytesIO(audio_bytes)
-            with wave.open(bio, "rb") as wf:
-                n_ch = wf.getnchannels()
-                sw = wf.getsampwidth()
-                sr = wf.getframerate()
-                n_frames = wf.getnframes()
-                raw = wf.readframes(n_frames)
-
-            if sw == 2:
-                samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-            elif sw == 1:
-                samples = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-            else:
-                samples = np.frombuffer(raw, dtype=np.float32)
-
-            if n_ch > 1:
-                samples = samples.reshape(-1, n_ch).mean(axis=1)
-
-            if sr != TARGET_SR and sr > 0:
-                samples = self._resample(samples, sr, TARGET_SR)
-                sr = TARGET_SR
-
-            return samples, sr
-        except Exception:
-            pass
-
-        # 4. Fallback: эвристическая попытка интерпретации как 16-битный PCM
-        try:
-            samples = np.frombuffer(audio_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-            return samples, TARGET_SR
-        except Exception:
-            return np.array([], dtype=np.float32), TARGET_SR
+            data, sr = sf.read(io.BytesIO(audio_bytes), dtype="float32", always_2d=True)
+            if sr <= 0 or not data.size:
+                raise AudioDecodeError("Аудиофайл не содержит звуковых отсчётов.")
+            audio = data.mean(axis=1)
+            if sr != TARGET_SR:
+                audio = self._resample(audio, sr, TARGET_SR)
+        except (sf.LibsndfileError, ValueError, RuntimeError):
+            decoder = shutil.which("ffmpeg")
+            if not decoder:
+                raise AudioAnalysisUnavailableError("Декодер ffmpeg недоступен. Установите ffmpeg и добавьте его в PATH.")
+            try:
+                decoded = subprocess.run(
+                    [decoder, "-v", "error", "-xerror", "-nostdin", "-protocol_whitelist", "pipe",
+                     "-i", "pipe:0", "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(TARGET_SR),
+                     "-f", "f32le", "pipe:1"],
+                    input=audio_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    timeout=DECODE_TIMEOUT_SEC, check=False,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise AudioDecodeError("Не удалось декодировать аудиозапись за отведённое время.") from error
+            except OSError as error:
+                raise AudioAnalysisUnavailableError("Не удалось запустить декодер ffmpeg.") from error
+            if decoded.returncode or not decoded.stdout or len(decoded.stdout) % 4:
+                raise AudioDecodeError("Не удалось прочитать аудиозапись. Файл повреждён или формат не поддерживается.")
+            audio = np.frombuffer(decoded.stdout, dtype="<f4").copy()
+        if not audio.size or not np.isfinite(audio).all():
+            raise AudioDecodeError("Аудиофайл пуст или содержит некорректные звуковые данные.")
+        return audio.astype(np.float32), TARGET_SR
 
     def _resample(self, audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
         gcd = math.gcd(orig_sr, target_sr)
@@ -261,29 +248,36 @@ class DSPAnalyzer:
     def _detect_vad(self, audio: np.ndarray, sr: int) -> Tuple[float, float, List[Dict[str, float]]]:
         """Обработка через Silero VAD для определения сегментов речи и пауз"""
         if self.vad_session is None:
-            return self._energy_vad_fallback(audio, sr)
+            raise AudioAnalysisUnavailableError("Модель определения речи Silero VAD недоступна. Повторите проверку после восстановления сервиса.")
 
         n_samples = len(audio)
         frame_size = VAD_FRAME_SIZE
         state = np.zeros((2, 1, 128), dtype=np.float32)
         sr_tensor = np.array(sr, dtype=np.int64)
 
+        # Silero ONNX требует 64 предыдущих отсчёта контекста при 16 кГц.
+        context = np.zeros(64, dtype=np.float32)
         speech_probs = []
         for i in range(0, n_samples, frame_size):
             chunk = audio[i : i + frame_size]
             if len(chunk) < frame_size:
                 chunk = np.pad(chunk, (0, frame_size - len(chunk)))
-            inp = chunk[np.newaxis, :].astype(np.float32)
-
-            out, state = self.vad_session.run(None, {"input": inp, "state": state, "sr": sr_tensor})
-            prob = float(out[0][0])
+            inp = np.concatenate((context, chunk))[np.newaxis, :].astype(np.float32)
+            try:
+                out, state = self.vad_session.run(None, {"input": inp, "state": state, "sr": sr_tensor})
+                prob = float(out[0][0])
+                if not np.isfinite(prob):
+                    raise ValueError("VAD вернул некорректную вероятность")
+            except Exception as error:
+                raise AudioAnalysisUnavailableError("Не удалось определить наличие речи в записи. Повторите проверку позже.") from error
+            context = chunk[-64:]
             speech_probs.append(prob)
 
         # Выделение интервалов пауз (> 350 мс)
         frame_dur = frame_size / sr
-        is_speech = np.array(speech_probs) > 0.45
-        speech_frames = int(np.sum(is_speech))
-        speech_duration = speech_frames * frame_dur
+        is_speech = np.array(speech_probs) > VAD_THRESHOLD
+        frame_lengths = np.minimum(frame_size, n_samples - np.arange(len(is_speech)) * frame_size)
+        speech_duration = float(np.sum(frame_lengths[is_speech])) / sr
         pause_duration = max(0.0, (n_samples / sr) - speech_duration)
 
         pauses = []
@@ -302,23 +296,12 @@ class DSPAnalyzer:
                     pauses.append({"start": round(pause_start, 2), "end": round(t, 2), "duration": round(p_len, 2)})
 
         if in_pause:
-            p_len = (len(is_speech) * frame_dur) - pause_start
+            end_time = n_samples / sr
+            p_len = end_time - pause_start
             if p_len >= 0.35:
-                pauses.append({"start": round(pause_start, 2), "end": round(len(is_speech) * frame_dur, 2), "duration": round(p_len, 2)})
+                pauses.append({"start": round(pause_start, 2), "end": round(end_time, 2), "duration": round(p_len, 2)})
 
         return speech_duration, pause_duration, pauses
-
-    def _energy_vad_fallback(self, audio: np.ndarray, sr: int) -> Tuple[float, float, List[Dict[str, float]]]:
-        """Резервный VAD на основе энергии (RMS), если ONNX модель недоступна"""
-        frame_len = int(sr * 0.03)  # 30 ms
-        energies = [np.sqrt(np.mean(audio[i : i + frame_len] ** 2)) for i in range(0, len(audio), frame_len)]
-        threshold = max(0.015, np.mean(energies) * 0.4)
-        is_speech = np.array(energies) > threshold
-
-        speech_dur = float(np.sum(is_speech)) * 0.03
-        total_dur = len(audio) / sr
-        pause_dur = max(0.0, total_dur - speech_dur)
-        return speech_dur, pause_dur, []
 
     def _evaluate_tempo(self, wpm: float) -> Tuple[str, int, str]:
         """Критериальная оценка темпа речи по нормам ФИПИ (критерий ТК)"""
@@ -437,24 +420,25 @@ class DSPAnalyzer:
 
         return matches
 
-    def _empty_metrics(self) -> DSPMetrics:
+    def _empty_metrics(self, total_duration: float = 0.0, speech_duration: float = 0.0, raw_pauses=None) -> DSPMetrics:
+        raw_pauses = raw_pauses or []
         return DSPMetrics(
-            total_duration_sec=0.0,
-            speech_duration_sec=0.0,
-            pause_duration_sec=0.0,
-            speech_ratio_pct=0.0,
+            total_duration_sec=round(total_duration, 2),
+            speech_duration_sec=round(speech_duration, 2),
+            pause_duration_sec=round(max(0.0, total_duration - speech_duration), 2),
+            speech_ratio_pct=round(100 * speech_duration / total_duration, 1) if total_duration else 0.0,
             wpm=0.0,
             spm=0.0,
             tempo_status="не определен",
             tempo_score=0,
-            pauses_count=0,
+            pauses_count=len(raw_pauses),
             justified_pauses_count=0,
             unjustified_pauses_count=0,
-            justified_pauses_pct=100.0,
-            pause_segments=[],
+            justified_pauses_pct=0.0,
+            pause_segments=[{**pause, "is_justified": False, "type_label": "Пауза (без оценки)"} for pause in raw_pauses],
             pitch_contour=[],
             pitch_mean_hz=0.0,
             intonation_status="не определена",
             orthoepy_matches=[],
-            summary="Аудиозапись слишком короткая или пустая.",
+            summary="Речь в записи не обнаружена.",
         )

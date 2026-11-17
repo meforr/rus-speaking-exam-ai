@@ -1,5 +1,4 @@
 import datetime
-import hashlib
 import json
 import logging
 import uuid
@@ -12,28 +11,37 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
+    Index,
     String,
     Text,
     select,
+    inspect,
+    text,
+    update,
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import declarative_base, relationship
 
 from backend.app.core.config import settings
+from backend.app.core.passwords import hash_password
 
 logger = logging.getLogger("database")
 
 Base = declarative_base()
 
 
-def hash_password(password: str) -> str:
-    """Хеширование пароля через SHA-256 с солью приложения"""
-    salt = settings.jwt_secret_key
-    return hashlib.sha256(f"{salt}:{password}".encode("utf-8")).hexdigest()
+class School(Base):
+    __tablename__ = "schools"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(160), nullable=False)
 
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        Index("uq_student_school_identity", "school_id", "role", "full_name", "class_name", unique=True),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(64), unique=True, index=True, nullable=False)
@@ -41,6 +49,7 @@ class User(Base):
     full_name = Column(String(128), nullable=False)
     role = Column(String(20), default="student", nullable=False)  # student, teacher
     class_name = Column(String(20), nullable=True)  # например "9-А"
+    school_id = Column(String(64), ForeignKey("schools.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
 
     sessions = relationship("ExamSession", back_populates="student", cascade="all, delete-orphan")
@@ -136,23 +145,33 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             await session.close()
 
 
+def migrate_school_column(connection):
+    """Добавочная миграция существующей БД; старые записи остаются без школы."""
+    columns = {column["name"] for column in inspect(connection).get_columns("users")}
+    if "school_id" not in columns:
+        connection.execute(text("ALTER TABLE users ADD COLUMN school_id VARCHAR(64) REFERENCES schools(id)"))
+    for index in User.__table__.indexes:
+        index.create(connection, checkfirst=True)
+
+
 async def init_db():
-    """Инициализация базы данных и создание стандартного профиля учителя"""
+    """Создать схему, обновить школы из настроек и явно перенести старые аккаунты."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(migrate_school_column)
 
     async with async_session_maker() as session:
-        # Проверяем наличие учителя по умолчанию
-        result = await session.execute(select(User).where(User.username == "teacher"))
-        teacher = result.scalar_one_or_none()
-        if not teacher:
-            default_teacher = User(
-                username="teacher",
-                password_hash=hash_password("teacher123"),
-                full_name="Преподаватель русского языка",
-                role="teacher",
-                class_name="Все классы",
+        for configured in settings.schools:
+            school = await session.get(School, configured.id)
+            if school:
+                school.name = configured.name
+            else:
+                session.add(School(id=configured.id, name=configured.name))
+        await session.flush()
+        if settings.legacy_school_id:
+            # Стандартный teacher/teacher123 не получает доступ к данным школы.
+            await session.execute(
+                update(User).where(User.school_id.is_(None), User.username != "teacher")
+                .values(school_id=settings.legacy_school_id)
             )
-            session.add(default_teacher)
-            await session.commit()
-            logger.info("Создана учетная запись учителя по умолчанию: логин 'teacher', пароль 'teacher123'")
+        await session.commit()

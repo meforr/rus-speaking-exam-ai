@@ -59,3 +59,16 @@ class TaskRepository:
             monologue=self.get_tasks_by_type("monologue"),
             dialogue=self.get_tasks_by_type("dialogue") or None,
         )
+
+    def get_monologue_options(self) -> List[TaskItem]:
+        """Три экзаменационные темы: описание, повествование и рассуждение."""
+        options = []
+        for theme_type in ("photo", "narration", "reasoning"):
+            candidates = [
+                task for task in self.get_tasks_by_type("monologue")
+                if task.theme_type == theme_type
+            ]
+            if not candidates:
+                raise ValueError(f"В банке нет темы монолога типа '{theme_type}'")
+            options.append(candidates[0])
+        return options

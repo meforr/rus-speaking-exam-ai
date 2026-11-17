@@ -2,9 +2,12 @@ from functools import lru_cache
 from typing import Optional
 from fastapi import Depends, HTTPException, Security, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 import jwt
 
 from backend.app.core.config import settings
+from backend.app.core.database import get_db, User, School, ExamSession
 from backend.app.services.task_repository import TaskRepository
 from backend.app.services.ai_evaluator import AIEvaluator
 from backend.app.services.dsp_analyzer import DSPAnalyzer
@@ -39,9 +42,18 @@ def decode_token(token: str) -> Optional[dict]:
         return None
 
 
+def serialize_user(user: User, school: Optional[School]) -> dict:
+    return {
+        "id": user.id, "sub": str(user.id), "username": user.username,
+        "full_name": user.full_name, "role": user.role, "class_name": user.class_name,
+        "school_id": user.school_id, "school_name": school.name if school else None,
+    }
+
+
 async def get_current_user_optional(
     request: Request,
     auth: Optional[HTTPAuthorizationCredentials] = Security(security),
+    db: AsyncSession = Depends(get_db),
 ) -> Optional[dict]:
     """Извлечение пользователя из Authorization Header или Cookie session_token"""
     token = None
@@ -53,7 +65,18 @@ async def get_current_user_optional(
     if not token:
         return None
 
-    return decode_token(token)
+    payload = decode_token(token)
+    if not payload:
+        return None
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    user = await db.get(User, user_id)
+    if not user:
+        return None
+    school = await db.get(School, user.school_id) if user.school_id else None
+    return serialize_user(user, school)
 
 
 async def get_current_user(
@@ -69,4 +92,19 @@ async def require_teacher(
 ) -> dict:
     if user.get("role") != "teacher":
         raise HTTPException(status_code=403, detail="Доступ разрешен только преподавателям")
+    if not user.get("school_id"):
+        raise HTTPException(status_code=403, detail="Аккаунт не привязан к школе. Создайте аккаунт по коду приглашения.")
     return user
+
+
+async def accessible_exam(db: AsyncSession, session_id: str, user: dict, *, write: bool = False):
+    """Ученик работает со своей сессией; учитель читает сессии своей школы."""
+    query = select(ExamSession).join(User, User.id == ExamSession.student_id).where(ExamSession.id == session_id)
+    if user.get("role") == "teacher" and not write and user.get("school_id"):
+        query = query.where(User.school_id == user["school_id"])
+    else:
+        query = query.where(ExamSession.student_id == user["id"])
+    session = await db.scalar(query)
+    if not session:
+        raise HTTPException(status_code=404, detail="Сессия экзамена не найдена")
+    return session
