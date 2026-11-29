@@ -6,8 +6,13 @@ import subprocess
 import time
 from types import SimpleNamespace
 from urllib import error, parse, request
+from websockets.exceptions import InvalidStatus, WebSocketException
+from websockets.sync.client import connect
 
 MAX_BASE64_BYTES = 9_900_000
+REALTIME_MODEL = 'qwen3.8-omni-flash-realtime'
+PCM_BYTES_PER_SECOND = 32_000
+REALTIME_AUDIO_LIMIT = 600
 
 
 class QwenAPIError(Exception):
@@ -30,6 +35,10 @@ class QwenClient:
         self.url = base_url.rstrip('/') + '/chat/completions'
         self.model = model
         self.opener = request.build_opener(request.ProxyHandler({'https': proxy} if proxy else {}))
+        self.proxy = proxy
+        self.realtime_url = parse.urlunsplit((
+            'wss', parsed.netloc, '/api-ws/v1/realtime', parse.urlencode({'model': model}), '',
+        ))
 
     @staticmethod
     def encode_audio(audio_bytes, audio_mime):
@@ -59,6 +68,8 @@ class QwenClient:
     def generate_content(self, *, system_prompt, user_prompt, audio_bytes, audio_mime, temperature):
         if not audio_bytes:
             raise ValueError('Передан пустой аудиофайл.')
+        if self.model == REALTIME_MODEL:
+            return self.generate_realtime(system_prompt, user_prompt, audio_bytes)
         encoded, audio_format = self.encode_audio(audio_bytes, audio_mime)
         payload = {
             'model': self.model,
@@ -99,6 +110,94 @@ class QwenClient:
             raise QwenAPIError(code, messages.get(code, f'Сервис Qwen вернул HTTP {code}.')) from None
         except (error.URLError, TimeoutError, OSError):
             raise QwenAPIError(503, 'Нет соединения с Qwen. Проверьте сеть, API Host и настройки прокси.') from None
+
+    @staticmethod
+    def realtime_event(ws, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        event = json.loads(ws.recv(timeout=remaining))
+        if event.get('type') == 'error' or ('type' not in event and 'code' in event):
+            code = (event.get('error') or event).get('code')
+            messages = {
+                'Arrearage': 'Проверьте баланс и задолженность в Alibaba Cloud.',
+                'AccessDenied.Unpurchased': 'Проверьте активацию Model Studio и завершение регистрации.',
+                'AllocationQuota.FreeTierOnly': 'Проверьте настройку Free Quota Only в Model Studio.',
+            }
+            if code in messages:
+                raise QwenAPIError(403, f'Qwen Realtime ({code}): {messages[code]}')
+            raise QwenAPIError(400, 'Qwen Realtime отклонил запрос. Проверьте доступ к модели в Model Studio.')
+        return event
+
+    def generate_realtime(self, system_prompt, user_prompt, audio_bytes):
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            raise ValueError('Для проверки через Qwen Realtime установите FFmpeg.')
+        try:
+            pcm = subprocess.run(
+                [ffmpeg, '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
+                 '-t', str(REALTIME_AUDIO_LIMIT + 1), '-vn', '-ac', '1', '-ar', '16000',
+                 '-f', 's16le', 'pipe:1'], input=audio_bytes, capture_output=True, timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            raise ValueError('Подготовка аудио для Qwen заняла слишком много времени.') from None
+        if pcm.returncode or not pcm.stdout:
+            raise ValueError('Не удалось подготовить аудио для Qwen Realtime.')
+        if len(pcm.stdout) > REALTIME_AUDIO_LIMIT * PCM_BYTES_PER_SECOND:
+            raise ValueError('Qwen Realtime принимает до 10 минут записи за одну проверку.')
+
+        try:
+            with connect(
+                self.realtime_url, proxy=self.proxy, open_timeout=15, close_timeout=3,
+                additional_headers={'Authorization': f'Bearer {self.api_key}'},
+            ) as ws:
+                deadline = time.monotonic() + 120
+
+                def send(event_type, **data):
+                    ws.send(json.dumps({'type': event_type, **data}))
+
+                def wait_for(event_type):
+                    while self.realtime_event(ws, deadline)['type'] != event_type:
+                        pass
+
+                wait_for('session.created')
+                send('session.update', session={
+                    'modalities': ['text'], 'input_audio_format': 'pcm', 'turn_detection': None,
+                    'instructions': f'{system_prompt}\n\n{user_prompt}\n\nВерните только JSON по заданной схеме, без Markdown.',
+                })
+                wait_for('session.updated')
+                for offset in range(0, len(pcm.stdout), PCM_BYTES_PER_SECOND):
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
+                    chunk = pcm.stdout[offset:offset + PCM_BYTES_PER_SECOND]
+                    send('input_audio_buffer.append', audio=base64.b64encode(chunk).decode('ascii'))
+                send('input_audio_buffer.commit')
+                wait_for('input_audio_buffer.committed')
+                send('response.create')
+
+                chunks = []
+                size = 0
+                while True:
+                    event = self.realtime_event(ws, deadline)
+                    if event['type'] == 'response.text.delta':
+                        delta = event['delta']
+                        size += len(delta)
+                        if size > 1_048_576:
+                            raise QwenAPIError(502, 'Qwen Realtime вернул слишком большой ответ.')
+                        chunks.append(delta)
+                    elif event['type'] == 'response.done':
+                        if event['response']['status'] != 'completed' or not chunks:
+                            raise QwenAPIError(502, 'Qwen Realtime не вернул полный ответ.')
+                        return SimpleNamespace(text=''.join(chunks))
+        except InvalidStatus as exc:
+            code = exc.response.status_code
+            raise QwenAPIError(code, f'Qwen Realtime отклонил соединение (HTTP {code}).') from None
+        except TimeoutError:
+            raise QwenAPIError(504, 'Qwen Realtime не ответил вовремя.') from None
+        except (OSError, WebSocketException):
+            raise QwenAPIError(503, 'Соединение с Qwen Realtime прервалось.') from None
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise QwenAPIError(502, 'Qwen Realtime вернул некорректный ответ.') from None
 
     @staticmethod
     def read_stream(response):

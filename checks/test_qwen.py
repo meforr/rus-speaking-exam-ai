@@ -7,13 +7,13 @@ import shutil
 import struct
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 import wave
 
 from backend.app.core.config import settings
 from backend.app.services.ai_evaluator import AIEvaluator, AIConnectionError
-from backend.app.services.qwen_client import QwenClient, QwenAPIError
+from backend.app.services.qwen_client import QwenClient, QwenAPIError, REALTIME_MODEL
 
 
 def stream(text, finish='stop'):
@@ -39,7 +39,7 @@ class QwenChecks(unittest.TestCase):
     def test_full_audio_payload_and_shared_criteria_validation(self):
         result = {'score': 3, 'max_score': 3, 'transcript': 'Тестовая речь.', 'feedback': 'Замечаний нет.',
                   'spoken_word_count': 2, 'criteria': {c: {'score': 1, 'max_score': 1, 'comment': 'Выполнено.'} for c in ('Ч1', 'Ч2', 'Ч3')}}
-        with patch.object(settings, 'ai_provider', 'qwen'), patch.object(settings, 'qwen_api_key', 'fake-test-key'), patch.object(settings, 'qwen_base_url', 'https://example.test/compatible-mode/v1'), patch.object(settings, 'proxy_enabled', False):
+        with patch.object(settings, 'ai_provider', 'qwen'), patch.object(settings, 'qwen_api_key', 'fake-test-key'), patch.object(settings, 'qwen_base_url', 'https://example.test/compatible-mode/v1'), patch.object(settings, 'proxy_enabled', False), patch.object(settings, 'qwen_model', 'qwen3.8-omni-flash'):
             evaluator = AIEvaluator()
         fake = FakeOpener(json.dumps(result, ensure_ascii=False))
         evaluator.client.opener = fake
@@ -66,6 +66,37 @@ class QwenChecks(unittest.TestCase):
         fake.text = json.dumps(result)
         with self.assertRaises(AIConnectionError):
             asyncio.run(evaluator.evaluate_reading(b'wave-sample', 'audio/wav', 'Текст'))
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'FFmpeg is required')
+    def test_realtime_audio_and_account_denial(self):
+        client = QwenClient('fake-key', 'https://example.test/compatible-mode/v1', REALTIME_MODEL)
+        audio = io.BytesIO()
+        pcm = bytes(32000)
+        with wave.open(audio, 'wb') as wav:
+            wav.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            wav.writeframes(pcm)
+        args = dict(system_prompt='Критерии', user_prompt='Текст задания',
+                    audio_bytes=audio.getvalue(), audio_mime='audio/wav', temperature=0.2)
+        ws = MagicMock()
+        events = [
+            {'type': 'session.created'}, {'type': 'session.updated'},
+            {'type': 'input_audio_buffer.committed'},
+            {'type': 'response.text.delta', 'delta': '{"score":'},
+            {'type': 'response.text.delta', 'delta': '1}'},
+            {'type': 'response.done', 'response': {'status': 'completed'}},
+        ]
+        with patch('backend.app.services.qwen_client.connect') as connect:
+            connect.return_value.__enter__.return_value = ws
+            ws.recv.side_effect = map(json.dumps, events)
+            self.assertEqual(client.generate_content(**args).text, '{"score":1}')
+            sent = [json.loads(call.args[0]) for call in ws.send.call_args_list]
+            self.assertEqual([event['type'] for event in sent], [
+                'session.update', 'input_audio_buffer.append', 'input_audio_buffer.commit', 'response.create',
+            ])
+            self.assertEqual(base64.b64decode(sent[1]['audio']), pcm)
+            ws.recv.side_effect = [json.dumps(events[0]), '{"code":"AccessDenied.Unpurchased"}']
+            with self.assertRaisesRegex(QwenAPIError, 'AccessDenied.Unpurchased'):
+                client.generate_content(**args)
 
     def test_stream_rejects_truncated_filtered_or_invalid_response(self):
         for response in (io.BytesIO(b'data: {"choices": [{"delta": {"content": "partial"}}]}\n'),
