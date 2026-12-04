@@ -2,8 +2,9 @@ import asyncio
 import datetime
 import json
 import logging
+import secrets
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +14,11 @@ from backend.app.core.database import get_db, ExamSession, TaskAttempt, User
 from backend.app.api.deps import (
     get_task_repository,
     get_ai_evaluator,
-    get_current_user,
+    get_exam_user_optional,
+    get_exam_user,
+    guest_username,
+    GUEST_EXAM_COOKIE,
+    set_guest_exam_cookie,
     accessible_exam,
     get_storage_service,
 )
@@ -36,18 +41,29 @@ class CompleteExamRequest(BaseModel):
 @router.post("/start")
 async def start_exam_session(
     req: StartExamRequest,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     repo: TaskRepository = Depends(get_task_repository),
-    user: dict = Depends(get_current_user),
+    user: Optional[dict] = Depends(get_exam_user_optional),
 ):
     """Начать новую сквозную экзаменационную сессию по регламенту ФИПИ 2027 года"""
     variant_id = req.variant_id or 1
     if variant_id < 1 or variant_id > 4:
         variant_id = 1
 
-    if not user.get("school_id"):
-        raise HTTPException(status_code=403, detail="Выберите школу и войдите заново.")
-    student_id = user["id"]
+    guest_token = None
+    if user is None:
+        guest_token = secrets.token_urlsafe(32)
+        guest = User(username=guest_username(guest_token), password_hash="!",
+                     full_name="Гость", role="guest")
+        db.add(guest)
+        await db.flush()
+        student_id = guest.id
+    else:
+        student_id = user["id"]
+        if user["role"] == "guest":
+            guest_token = request.cookies[GUEST_EXAM_COOKIE]
 
     session = ExamSession(
         student_id=student_id,
@@ -61,6 +77,8 @@ async def start_exam_session(
     db.add(session)
     await db.commit()
     await db.refresh(session)
+    if guest_token:
+        set_guest_exam_cookie(response, guest_token)
 
     # Получаем задания для этого варианта
     reading_task = repo.get_task("reading", variant_id)
@@ -83,7 +101,7 @@ async def start_exam_session(
 async def get_exam_session(
     session_id: str,
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(get_exam_user),
 ):
     """Получить статус и результаты экзаменационной сессии"""
     await accessible_exam(db, session_id, user)
@@ -145,7 +163,7 @@ async def save_exam_recording(
     audio: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     storage: StorageService = Depends(get_storage_service),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(get_exam_user),
 ):
     """Сохранить непрерывную запись экзамена без изменения схемы базы."""
     session = await accessible_exam(db, session_id, user, write=True)
@@ -169,7 +187,7 @@ async def finalize_exam_session(
     db: AsyncSession = Depends(get_db),
     ai_evaluator: AIEvaluator = Depends(get_ai_evaluator),
     storage: StorageService = Depends(get_storage_service),
-    user: dict = Depends(get_current_user),
+    user: dict = Depends(get_exam_user),
 ):
     """Завершить экзамен, рассчитать итоговые баллы и грамотность речи (Р1-Р3)"""
     await accessible_exam(db, session_id, user, write=True)

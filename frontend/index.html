@@ -74,6 +74,7 @@
                                 </li>
                             </ol>
                             <p class="assessment-note">Ещё до 6 баллов — за грамотность речи во всех ответах.</p>
+                            <p id="exam-account-note" class="assessment-note">Можно пройти пробный экзамен без входа. Чтобы результат увидел учитель, войдите как ученик до начала экзамена.</p>
 
                             <div class="setup-controls">
                                 <div class="form-group">
@@ -506,29 +507,64 @@
                         <button type="button" class="auth-tab-btn active" data-auth-tab="student" aria-pressed="true">Ученик</button>
                         <button type="button" class="auth-tab-btn" data-auth-tab="teacher" aria-pressed="false">Преподаватель</button>
                     </div>
-                    <div id="auth-schools-status" class="auth-notice hidden" role="status"></div>
-                    <button type="button" id="btn-retry-schools" class="btn btn-secondary btn-sm mb-3 hidden">Загрузить школы ещё раз</button>
                     <p class="auth-privacy-note">О хранении профиля, записей и результатов — в <a href="/privacy" target="_blank" rel="noopener" aria-label="Политика конфиденциальности (в новой вкладке)">политике конфиденциальности</a>.</p>
 
-                    <form id="student-login-form" class="auth-form active">
-                        <p class="text-muted small mb-3">Для учеников подключённых школ от 14 лет. Выберите школу, укажите имя и класс, чтобы сохранить результаты.</p>
-                        <div class="form-group">
-                            <label for="student-school-input">Школа</label>
-                            <select id="student-school-input" name="school_id" class="form-select" required disabled>
-                                <option value="">Загружаем школы…</option>
-                            </select>
+                    <div id="student-auth-panel" class="auth-form active">
+                        <div class="teacher-auth-modes" role="group" aria-label="Аккаунт ученика">
+                            <button type="button" class="teacher-mode-btn active" data-student-mode="login" aria-pressed="true">Вход</button>
+                            <button type="button" class="teacher-mode-btn" data-student-mode="register" aria-pressed="false">Регистрация</button>
                         </div>
-                        <div class="form-group">
-                            <label for="student-name-input">Фамилия и имя</label>
-                            <input type="text" id="student-name-input" name="full_name" class="form-input" placeholder="Иванов Иван" autocomplete="name" minlength="2" maxlength="120" required>
-                        </div>
-                        <div class="form-group">
-                            <label for="student-class-input">Класс</label>
-                            <input type="text" id="student-class-input" name="class_name" class="form-input" placeholder="9-А" maxlength="20" required>
-                        </div>
-                        <p class="form-error hidden" role="alert"></p>
-                        <button type="submit" class="btn btn-primary w-full mt-3" disabled>Войти</button>
-                    </form>
+                        <p class="text-muted small mb-3">Тренировки и пробный экзамен доступны без входа. Чтобы учитель увидел результат экзамена, войдите до его начала.</p>
+                        <form id="student-login-form">
+                            <div class="form-group">
+                                <label for="student-login-input">Логин</label>
+                                <input id="student-login-input" name="username" class="form-input" autocomplete="username" maxlength="64" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="student-pass-input">Пароль</label>
+                                <input type="password" id="student-pass-input" name="password" class="form-input" autocomplete="current-password" maxlength="128" required>
+                            </div>
+                            <p class="form-error hidden" role="alert"></p>
+                            <button type="submit" class="btn btn-primary w-full mt-3">Войти</button>
+                        </form>
+
+                        <form id="student-register-form" class="hidden">
+                            <p class="text-muted small mb-3">Для учеников подключённых школ от 14 лет.</p>
+                            <div id="auth-schools-status" class="auth-notice hidden" role="status"></div>
+                            <button type="button" id="btn-retry-schools" class="btn btn-secondary btn-sm mb-3 hidden">Загрузить школы ещё раз</button>
+                            <div class="form-group">
+                                <label for="student-new-login-input">Логин</label>
+                                <input id="student-new-login-input" name="username" class="form-input" autocomplete="username" minlength="3" maxlength="64" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]*" aria-describedby="student-login-hint" required>
+                                <p id="student-login-hint" class="form-hint">Латинские буквы, цифры, точка, дефис или подчёркивание. От 3 символов.</p>
+                            </div>
+                            <div class="form-group">
+                                <label for="student-new-pass-input">Пароль</label>
+                                <input type="password" id="student-new-pass-input" name="password" class="form-input" autocomplete="new-password" minlength="8" maxlength="128" placeholder="Не короче 8 символов" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="student-city-input">Город</label>
+                                <select id="student-city-input" name="city" class="form-select" required disabled>
+                                    <option value="">Загружаем города…</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="student-school-input">Школа</label>
+                                <select id="student-school-input" name="school_id" class="form-select" required disabled>
+                                    <option value="">Загружаем школы…</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="student-name-input">ФИО</label>
+                                <input type="text" id="student-name-input" name="full_name" class="form-input" placeholder="Иванов Иван Иванович" autocomplete="name" minlength="2" maxlength="120" required>
+                            </div>
+                            <div class="form-group">
+                                <label for="student-class-input">Класс</label>
+                                <input type="text" id="student-class-input" name="class_name" class="form-input" placeholder="9-А" maxlength="20" required>
+                            </div>
+                            <p class="form-error hidden" role="alert"></p>
+                            <button type="submit" class="btn btn-primary w-full mt-3" disabled>Зарегистрироваться</button>
+                        </form>
+                    </div>
 
                     <div id="teacher-auth-panel" class="auth-form">
                         <div class="teacher-auth-modes" role="group" aria-label="Аккаунт преподавателя">

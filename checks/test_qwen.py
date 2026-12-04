@@ -36,6 +36,64 @@ class FakeOpener:
 
 
 class QwenChecks(unittest.TestCase):
+    def test_large_reading_omissions_invalidate_only_practice(self):
+        grade = {
+            'score': 2, 'max_score': 3, 'transcript': 'Начало текста.', 'spoken_word_count': 2,
+            'feedback': 'Замечание об искажении слова.',
+            'criteria': {code: {'score': score, 'max_score': 1, 'comment': 'Комментарий.'}
+                         for code, score in (('Ч1', 1), ('Ч2', 1), ('Ч3', 0))},
+        }
+        with patch.object(settings, 'ai_provider', 'qwen'), patch.object(settings, 'qwen_api_key', 'fake-test-key'), patch.object(settings, 'qwen_base_url', 'https://example.test/v1'), patch.object(settings, 'proxy_enabled', False), patch.object(settings, 'qwen_model', 'qwen3.8-omni-flash'):
+            evaluator = AIEvaluator()
+        fake = FakeOpener(json.dumps({**grade, 'major_omissions': True}))
+        evaluator.client.opener = fake
+        args = (b'wave-sample', 'audio/wav', 'Начало текста. Далее идёт остальной текст.')
+
+        rejected = asyncio.run(evaluator.evaluate_reading(*args, practice=True))
+        self.assertIn('major_omissions', json.loads(fake.sent.data)['messages'][1]['content'][0]['text'])
+        self.assertEqual(rejected['score'], 0)
+        self.assertTrue(all(item['score'] == 0 for item in rejected['criteria'].values()))
+        self.assertIn('пропустили значительную часть', rejected['feedback'])
+
+        exam = asyncio.run(evaluator.evaluate_reading(*args))
+        self.assertNotIn('major_omissions', json.loads(fake.sent.data)['messages'][1]['content'][0]['text'])
+        self.assertEqual(exam['score'], 2)
+
+        fake.text = json.dumps({**grade, 'major_omissions': False})
+        self.assertEqual(asyncio.run(evaluator.evaluate_reading(*args, practice=True))['score'], 2)
+        fake.text = json.dumps(grade)
+        with self.assertRaisesRegex(AIConnectionError, 'полностью ли прочитан текст'):
+            asyncio.run(evaluator.evaluate_reading(*args, practice=True))
+
+    def test_aitunnel_sends_raw_audio_and_validates_grading(self):
+        grade = {'score': 2, 'max_score': 3, 'transcript': 'Проверка.', 'feedback': 'Хорошо.',
+                 'spoken_word_count': 1, 'criteria': {
+                     code: {'score': 1, 'max_score': 1, 'comment': 'Выполнено.'}
+                     for code in ('Ч1', 'Ч2', 'Ч3')
+                 }}
+        reply = {'choices': [{'finish_reason': 'stop', 'message': {'content': json.dumps(grade)}}]}
+        with patch.object(settings, 'ai_provider', 'aitunnel'), patch.object(settings, 'aitunnel_api_key', 'fake-tunnel-key'):
+            evaluator = AIEvaluator()
+        opener = MagicMock()
+        opener.open.return_value = io.BytesIO(json.dumps(reply).encode())
+        evaluator.client.opener = opener
+        result = asyncio.run(evaluator.evaluate_reading(b'wave-sample', 'audio/wav', 'Проверка.'))
+        self.assertEqual(result['score'], 3)
+        req = opener.open.call_args.args[0]
+        self.assertEqual(req.full_url, 'https://api.aitunnel.ru/v1/chat/completions')
+        self.assertEqual(req.get_header('Authorization'), 'Bearer fake-tunnel-key')
+        body = json.loads(req.data)
+        self.assertEqual(body['model'], 'qwen3.8-omni-flash')
+        self.assertEqual(body['messages'][1]['content'][1]['input_audio'], {
+            'data': base64.b64encode(b'wave-sample').decode(), 'format': 'wav',
+        })
+        self.assertFalse(body['stream'])
+        opener.open.side_effect = HTTPError(req.full_url, 402, 'Payment Required', {}, io.BytesIO(
+            b'{"error":{"type":"budget_exceeded","message":"private response"}}'
+        ))
+        with self.assertRaisesRegex(AIConnectionError, 'бюджет ключа AITUNNEL'):
+            asyncio.run(evaluator.evaluate_reading(b'wave-sample', 'audio/wav', 'Проверка.'))
+
     def test_full_audio_payload_and_shared_criteria_validation(self):
         result = {'score': 3, 'max_score': 3, 'transcript': 'Тестовая речь.', 'feedback': 'Замечаний нет.',
                   'spoken_word_count': 2, 'criteria': {c: {'score': 1, 'max_score': 1, 'comment': 'Выполнено.'} for c in ('Ч1', 'Ч2', 'Ч3')}}
@@ -133,6 +191,11 @@ class QwenChecks(unittest.TestCase):
         self.assertGreater(len(base64.b64decode(encoded)), 1000)
         with self.assertRaises(ValueError):
             QwenClient.encode_audio(b'invalid audio', 'audio/webm')
+        [part] = QwenClient.aitunnel_audio_parts(browser_audio, 'audio/webm;codecs=opus')
+        self.assertEqual(part['format'], 'wav')
+        with wave.open(io.BytesIO(base64.b64decode(part['data'])), 'rb') as wav:
+            self.assertEqual((wav.getnchannels(), wav.getsampwidth(), wav.getframerate()), (1, 2, 16000))
+            self.assertAlmostEqual(wav.getnframes() / wav.getframerate(), 1, places=1)
         # Превышение лимита не должно уходить в HTTP API.
         with patch('backend.app.services.qwen_client.MAX_BASE64_BYTES', 1):
             with self.assertRaisesRegex(ValueError, 'слишком велика'):

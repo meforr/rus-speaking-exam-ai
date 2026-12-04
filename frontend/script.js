@@ -42,11 +42,11 @@ window.addEventListener('DOMContentLoaded', async () => {
     initNavigation();
     initAuthModal();
     initMicTest();
-    initExamHandlers();
+    const authReady = checkAuth();
+    initExamHandlers(authReady);
     initPracticeHandlers();
     initTeacherHandlers();
 
-    await checkAuth();
 });
 
 // ================= НАВИГАЦИЯ МЕЖДУ РАЗДЕЛАМИ =================
@@ -97,27 +97,13 @@ function switchExamStep(stepName) {
 }
 
 // ================= АВТОРИЗАЦИЯ =================
-function savedStudentInfo() {
-    try { return JSON.parse(localStorage.getItem('school_student_info') || 'null'); }
-    catch { return null; }
-}
-
 async function checkAuth() {
+    try { localStorage.removeItem('school_student_info'); } catch {}
     try {
         const res = await fetch(`${API_BASE}/auth/me`);
         if (!res.ok) throw new Error('Не удалось проверить вход');
         const data = await res.json();
-        if (data.authenticated && data.user) {
-            setUser(data.user);
-        } else {
-            const saved = savedStudentInfo();
-            if (saved?.school_id) {
-                try { await quickStudentLogin(saved.full_name, saved.class_name, saved.school_id); }
-                catch { setUser(null); }
-            } else {
-                setUser(null);
-            }
-        }
+        setUser(data.authenticated ? data.user : null);
     } catch { setUser(null); }
 }
 
@@ -139,6 +125,9 @@ function setUser(user) {
     document.getElementById('auth-current-user').classList.toggle('hidden', !user);
     document.getElementById('auth-current-user-name').textContent = user
         ? `${user.full_name} · ${user.school_name || 'Школа не назначена'}` : '';
+    document.getElementById('exam-account-note').textContent = user?.role === 'student'
+        ? `Результат пробного экзамена будет виден учителям вашей школы в журнале класса ${user.class_name}.`
+        : 'Можно пройти пробный экзамен без входа. Чтобы результат увидел учитель, войдите как ученик до начала экзамена.';
     document.getElementById('teacher-school-name').textContent = user?.school_name
         ? `${user.school_name} · Работы и записи учеников` : 'Результаты учеников вашей школы.';
 }
@@ -215,10 +204,13 @@ async function authRequest(path, data) {
 // ================= МОДАЛЬНОЕ ОКНО АВТОРИЗАЦИИ =================
 function initAuthModal() {
     const modal = document.getElementById('auth-modal');
-    const studentForm = document.getElementById('student-login-form');
+    const studentPanel = document.getElementById('student-auth-panel');
+    const studentLogin = document.getElementById('student-login-form');
+    const studentRegister = document.getElementById('student-register-form');
     const loginForm = document.getElementById('teacher-login-form');
     const registerForm = document.getElementById('teacher-register-form');
     const schoolSelect = document.getElementById('student-school-input');
+    const citySelect = document.getElementById('student-city-input');
     const schoolName = document.getElementById('teacher-school-input');
     const schoolId = document.getElementById('teacher-school-id');
     const invitation = document.getElementById('teacher-invitation-input');
@@ -227,7 +219,7 @@ function initAuthModal() {
     const confirmation = document.getElementById('teacher-confirm-pass-input');
     let previousFocus;
     let resolvedCode = '';
-    let schoolsReady = false;
+    let schools = [];
 
     const open = () => {
         previousFocus = document.activeElement;
@@ -256,51 +248,60 @@ function initAuthModal() {
             item.classList.toggle('active', item === button);
             item.setAttribute('aria-pressed', String(item === button));
         });
-        document.getElementById('auth-title').textContent = button.dataset.authTab === 'teacher' ? 'Аккаунт преподавателя' : 'Вход ученика';
-        studentForm.classList.toggle('active', button.dataset.authTab === 'student');
+        document.getElementById('auth-title').textContent = button.dataset.authTab === 'teacher' ? 'Аккаунт преподавателя' : 'Аккаунт ученика';
+        studentPanel.classList.toggle('active', button.dataset.authTab === 'student');
         document.getElementById('teacher-auth-panel').classList.toggle('active', button.dataset.authTab === 'teacher');
     }));
-    document.querySelectorAll('.teacher-mode-btn').forEach(button => button.addEventListener('click', () => {
-        const registering = button.dataset.teacherMode === 'register';
-        document.querySelectorAll('.teacher-mode-btn').forEach(item => {
-            item.classList.toggle('active', item === button);
-            item.setAttribute('aria-pressed', String(item === button));
-        });
-        loginForm.classList.toggle('hidden', registering);
-        registerForm.classList.toggle('hidden', !registering);
-    }));
+    function bindAuthModes(role, login, register) {
+        const buttons = document.querySelectorAll(`[data-${role}-mode]`);
+        buttons.forEach(button => button.addEventListener('click', () => {
+            const registering = button.dataset[`${role}Mode`] === 'register';
+            buttons.forEach(item => {
+                item.classList.toggle('active', item === button);
+                item.setAttribute('aria-pressed', String(item === button));
+            });
+            login.classList.toggle('hidden', registering);
+            register.classList.toggle('hidden', !registering);
+        }));
+    }
+    bindAuthModes('student', studentLogin, studentRegister);
+    bindAuthModes('teacher', loginForm, registerForm);
+
+    function refreshSchoolSelect() {
+        schoolSelect.replaceChildren(new Option(citySelect.value ? 'Выберите школу' : 'Сначала выберите город', ''));
+        const matching = schools.filter(school => school.city === citySelect.value);
+        matching.forEach(school => schoolSelect.add(new Option(school.name, school.id)));
+        schoolSelect.disabled = !matching.length;
+    }
+    citySelect.addEventListener('change', refreshSchoolSelect);
 
     async function loadSchools() {
         const notice = document.getElementById('auth-schools-status');
         const retry = document.getElementById('btn-retry-schools');
         retry.classList.add('hidden');
         notice.classList.add('hidden');
+        studentRegister.querySelector('[type=submit]').disabled = true;
+        citySelect.disabled = true;
         schoolSelect.disabled = true;
-        studentForm.querySelector('[type=submit]').disabled = true;
-        registerForm.querySelector('[type=submit]').disabled = true;
         try {
             const response = await fetch(`${API_BASE}/auth/schools`);
             if (!response.ok) throw new Error();
-            const {schools} = await response.json();
-            schoolSelect.replaceChildren(new Option('Выберите школу', ''));
-            schools.forEach(school => schoolSelect.add(new Option(school.name, school.id)));
-            schoolsReady = schools.length > 0;
-            schoolSelect.disabled = !schoolsReady;
-            studentForm.querySelector('[type=submit]').disabled = !schoolsReady;
-            registerForm.querySelector('[type=submit]').disabled = !schoolsReady;
-            const saved = savedStudentInfo();
-            if (saved) {
-                schoolSelect.value = saved.school_id || '';
-                studentForm.elements.full_name.value = saved.full_name || '';
-                studentForm.elements.class_name.value = saved.class_name || '';
-            }
-            if (!schoolsReady) {
-                notice.textContent = 'Школы пока не добавлены. Обратитесь к владельцу сервера, чтобы подключить вашу школу.';
+            const data = await response.json();
+            schools = data.schools.filter(school => school.city);
+            const cities = [...new Set(schools.map(school => school.city))].sort((a, b) => a.localeCompare(b, 'ru'));
+            citySelect.replaceChildren(new Option('Выберите город', ''));
+            cities.forEach(city => citySelect.add(new Option(city, city)));
+            citySelect.disabled = !cities.length;
+            studentRegister.querySelector('[type=submit]').disabled = !cities.length;
+            refreshSchoolSelect();
+            if (!cities.length) {
+                notice.textContent = 'Регистрация пока недоступна: ни один город не подключён.';
                 notice.classList.remove('hidden');
             }
         } catch {
-            schoolsReady = false;
-            schoolSelect.replaceChildren(new Option('Список школ недоступен', ''));
+            schools = [];
+            citySelect.replaceChildren(new Option('Список городов недоступен', ''));
+            refreshSchoolSelect();
             notice.textContent = 'Не удалось загрузить школы. Проверьте подключение и повторите попытку.';
             notice.classList.remove('hidden');
             retry.classList.remove('hidden');
@@ -359,19 +360,25 @@ function initAuthModal() {
         catch (error) { showAuthError(form, error); }
         finally {
             button.textContent = originalLabel;
-            button.disabled = form !== loginForm && !schoolsReady;
+            button.disabled = form === studentRegister && !schools.length;
             form.removeAttribute('aria-busy');
         }
     }
-    studentForm.addEventListener('submit', event => submitAuth(event, async () => {
-        await quickStudentLogin(studentForm.elements.full_name.value.trim(), studentForm.elements.class_name.value.trim(), schoolSelect.value);
-        close();
-        switchView('exam');
-    }));
+    for (const [form, endpoint] of [[studentLogin, 'login-student'], [studentRegister, 'register-student']]) {
+        form.addEventListener('submit', event => submitAuth(event, async () => {
+            const values = Object.fromEntries(new FormData(form));
+            values.username = values.username.trim();
+            const data = await authRequest(endpoint, values);
+            setUser(data.user);
+            form.reset();
+            refreshSchoolSelect();
+            close();
+            switchView('exam');
+        }));
+    }
     loginForm.addEventListener('submit', event => submitAuth(event, async () => {
         const data = await authRequest('login', {username: loginForm.elements.username.value.trim(), password: loginForm.elements.password.value});
         setUser(data.user);
-        try { localStorage.removeItem('school_student_info'); } catch {}
         loginForm.reset();
         close();
         switchView('teacher');
@@ -383,7 +390,6 @@ function initAuthModal() {
         values.full_name = values.full_name.trim();
         const data = await authRequest('register-teacher', values);
         setUser(data.user);
-        try { localStorage.removeItem('school_student_info'); } catch {}
         registerForm.reset();
         resolvedCode = '';
         schoolName.value = '';
@@ -395,24 +401,20 @@ function initAuthModal() {
         event.currentTarget.disabled = true;
         try {
             await authRequest('logout', {});
-            try { localStorage.removeItem('school_student_info'); } catch {}
             setUser(null);
-            [studentForm, loginForm, registerForm].forEach(form => { form.reset(); clearAuthErrors(form); });
+            [studentLogin, studentRegister, loginForm, registerForm].forEach(form => { form.reset(); clearAuthErrors(form); });
+            refreshSchoolSelect();
             resolvedCode = '';
             schoolName.value = '';
             schoolStatus.textContent = '';
             close();
             switchView('exam');
-        } catch (error) { showAuthError(studentForm.classList.contains('active') ? studentForm : (registerForm.classList.contains('hidden') ? loginForm : registerForm), error); }
+        } catch (error) {
+            const forms = studentPanel.classList.contains('active') ? [studentLogin, studentRegister] : [loginForm, registerForm];
+            showAuthError(forms.find(form => !form.classList.contains('hidden')), error);
+        }
         finally { document.getElementById('btn-logout').disabled = false; }
     });
-}
-
-async function quickStudentLogin(fullName, className, schoolId) {
-    const data = await authRequest('quick-student', {full_name: fullName, class_name: className, school_id: schoolId});
-    setUser(data.user);
-    try { localStorage.setItem('school_student_info', JSON.stringify({full_name: fullName, class_name: className, school_id: schoolId})); } catch {}
-    return data;
 }
 
 // ================= ТЕСТ МИКРОФОНА =================
@@ -530,14 +532,12 @@ function lockNavigation(locked) {
     document.querySelectorAll('.nav-btn, .task-tab-btn, #user-profile-btn').forEach(button => { button.disabled = locked; });
 }
 
-function initExamHandlers() {
+function initExamHandlers(authReady) {
     document.getElementById('btn-start-exam').addEventListener('click', async event => {
-        if (!state.user) {
-            document.getElementById('auth-modal').classList.remove('hidden');
-            return;
-        }
         event.currentTarget.disabled = true;
+        lockNavigation(true);
         try {
+            await authReady;
             await beginContinuousCapture('exam');
             const response = await fetch(`${API_BASE}/exam/start`, {
                 method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -556,10 +556,10 @@ function initExamHandlers() {
             examEvaluationJobs = [];
             document.getElementById('exam-notes').value = '';
             document.getElementById('monologue-notes').value = '';
-            lockNavigation(true);
             startPreparationPart1();
         } catch (error) {
             await endContinuousCapture();
+            lockNavigation(false);
             alert(getApiErrorMessage(error.message));
         } finally {
             document.getElementById('btn-start-exam').disabled = false;
@@ -804,7 +804,7 @@ async function loadExamProtocol(sessionId) {
 
 function renderProtocol(s) {
     document.getElementById('res-student-name').textContent = s.student_name || 'Ученик';
-    document.getElementById('res-student-class').textContent = s.class_name || '9 класс';
+    document.getElementById('res-student-class').textContent = s.class_name || '—';
     document.getElementById('res-variant-num').textContent = s.variant_id || 1;
     document.getElementById('res-exam-date').textContent = s.completed_at ? new Date(s.completed_at).toLocaleString('ru-RU') : new Date().toLocaleString('ru-RU');
 
@@ -1142,6 +1142,7 @@ async function gradePractice() {
     document.getElementById('practice-result').classList.remove('hidden');
     document.getElementById('btn-practice-stop').classList.add('hidden');
     document.getElementById('btn-practice-retry').classList.add('hidden');
+    document.getElementById('btn-practice-download').classList.toggle('hidden', !practiceFullRecording?.size);
     document.getElementById('practice-stage').textContent = 'Запись завершена. Проверяем ответ.';
     try {
         for (let index = practiceResults.length; index < practiceRecordings.length; index++) {
@@ -1158,9 +1159,6 @@ async function gradePractice() {
         showPracticeError(error.message);
         document.getElementById('practice-stage').textContent = 'Запись сохранена в этой вкладке. Можно повторить проверку или скачать запись.';
         document.getElementById('btn-practice-retry').classList.remove('hidden');
-        if (practiceFullRecording?.size) {
-            document.getElementById('btn-practice-download').classList.remove('hidden');
-        }
     } finally {
         setPracticeBusy(false);
         const record = document.getElementById('btn-practice-record');

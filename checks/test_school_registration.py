@@ -20,8 +20,8 @@ import uuid
 ROOT = Path(__file__).resolve().parents[1]
 SECRET = 'school-registration-check-secret-long-enough'
 SCHOOLS = [
-    {'id': 'alpha', 'name': 'Школа Альфа', 'teacher_code': 'alpha-teachers-secret'},
-    {'id': 'beta', 'name': 'Школа Бета', 'teacher_code': 'beta-teachers-secret'},
+    {'id': 'alpha', 'name': 'Школа Альфа', 'city': 'Москва', 'teacher_code': 'alpha-teachers-secret'},
+    {'id': 'beta', 'name': 'Школа Бета', 'city': 'Казань', 'teacher_code': 'beta-teachers-secret'},
 ]
 
 
@@ -51,6 +51,11 @@ class SchoolRegistrationChecks(unittest.TestCase):
                 INSERT INTO users VALUES (1, 'old-student', 'unused', 'Прежний ученик', 'student', '9-Я', NULL);
                 INSERT INTO exam_sessions VALUES (
                     'legacy-session', 1, 1, '2027', 'completed', NULL, NULL,
+                    12, 17, 1, '{}', '{}', NULL, 0
+                );
+                INSERT INTO users VALUES (4, 'old-quick', '!student-no-password', 'Старый ученик', 'student', '9-Я', NULL);
+                INSERT INTO exam_sessions VALUES (
+                    'legacy-quick-session', 4, 1, '2027', 'completed', NULL, NULL,
                     12, 17, 1, '{}', '{}', NULL, 0
                 );
             ''')
@@ -135,9 +140,13 @@ uvicorn.run('backend.app.main:app', host='127.0.0.1', port=int(os.environ['CHECK
         result, headers = self.request(client, '/api/auth/register-teacher', data, expected=201)
         return client, result, headers
 
-    def student(self, school='alpha', name='Петров Иван', class_name='9-А'):
+    def student(self, school='alpha', name='Петров Иван', class_name='9-А', username=None):
         client = self.client()
-        result, _ = self.request(client, '/api/auth/quick-student', dict(full_name=name, class_name=class_name, school_id=school))
+        city = next(s['city'] for s in SCHOOLS if s['id'] == school)
+        result, _ = self.request(client, '/api/auth/register-student', dict(
+            full_name=name, class_name=class_name, school_id=school, city=city,
+            username=username or f's_{uuid.uuid4().hex}', password='valid-student-password',
+        ), expected=201)
         return client, result
 
     def exam(self, client):
@@ -147,7 +156,7 @@ uvicorn.run('backend.app.main:app', host='127.0.0.1', port=int(os.environ['CHECK
     def test_public_schools_and_invitation(self):
         client = self.client()
         result, _ = self.request(client, '/api/auth/schools')
-        self.assertEqual(result['schools'], [{'id': s['id'], 'name': s['name']} for s in SCHOOLS])
+        self.assertEqual(result['schools'], [{k: s[k] for k in ('id', 'name', 'city')} for s in SCHOOLS])
         self.assertNotIn('teacher_code', json.dumps(result))
         result, _ = self.request(client, '/api/auth/resolve-school', {'invitation_code': 'alpha-teachers-secret'})
         self.assertEqual(result['id'], 'alpha')
@@ -201,13 +210,44 @@ uvicorn.run('backend.app.main:app', host='127.0.0.1', port=int(os.environ['CHECK
             self.assertTrue(stored.startswith('pbkdf2_sha256$'))
         self.request(self.client(), '/api/auth/login', {'username': 'teacher', 'password': 'teacher123'}, expected=401)
 
-    def test_students_with_same_name_and_class_in_different_schools(self):
-        _, alpha = self.student(name='Одинаковое Имя')
+    def test_student_login_and_city_school_match(self):
+        client, alpha = self.student(name='Одинаковое Имя', class_name=' 9 а ', username='StudentAlpha')
         _, beta = self.student(school='beta', name='Одинаковое Имя')
         _, again = self.student(name='Одинаковое Имя')
         self.assertNotEqual(alpha['user']['id'], beta['user']['id'])
-        self.assertEqual(alpha['user']['id'], again['user']['id'])
-        self.request(self.client(), '/api/auth/quick-student', {'full_name': 'Иванов Иван', 'class_name': '9-А', 'school_id': 'unknown'}, expected=422)
+        self.assertNotEqual(alpha['user']['id'], again['user']['id'])
+        self.assertEqual(alpha['user']['city'], 'Москва')
+        self.assertEqual(alpha['user']['class_name'], '9-А')
+        self.request(client, '/api/auth/logout', {})
+        self.request(client, '/api/auth/login-student', {'username': 'STUDENTALPHA', 'password': 'wrong'}, expected=401)
+        result, _ = self.request(client, '/api/auth/login-student', {'username': 'STUDENTALPHA', 'password': 'valid-student-password'})
+        self.assertEqual(result['user']['id'], alpha['user']['id'])
+        self.request(client, '/api/auth/login', {'username': 'STUDENTALPHA', 'password': 'valid-student-password'}, expected=401)
+        self.request(client, '/api/auth/register-student', dict(
+            full_name='Иванов Иван', class_name='9-А', school_id='alpha', city='Казань',
+            username='wrong_city', password='valid-student-password',
+        ), expected=422)
+        self.request(client, '/api/auth/quick-student', {}, expected=404)
+
+    def test_guest_exam_access_and_journal(self):
+        guest, other_guest = self.client(), self.client()
+        session_id = self.exam(guest)
+        self.exam(other_guest)
+        self.multipart(guest, f'/api/exam/{session_id}/recording', {}, expected=200)
+        self.request(guest, f'/api/exam/{session_id}/finalize', {})
+        result, _ = self.request(guest, f'/api/exam/{session_id}')
+        self.assertEqual(result['status'], 'completed')
+        self.assertEqual(result['student_name'], 'Гость')
+        auth, _ = self.request(guest, '/api/auth/me')
+        self.assertFalse(auth['authenticated'])
+        self.request(other_guest, f'/api/exam/{session_id}', expected=404)
+        self.request(guest, result['full_recording_url'], raw=True)
+        self.request(other_guest, result['full_recording_url'], expected=404)
+        self.request(self.client(), f'/api/exam/{session_id}', expected=401)
+        teacher, _, _ = self.teacher()
+        journal, _ = self.request(teacher, '/api/teacher/sessions')
+        self.assertNotIn(session_id, [item['session_id'] for item in journal['sessions']])
+        self.request(teacher, f'/api/exam/{session_id}', expected=404)
 
     def test_school_isolation_filters_scores_and_recordings(self):
         teacher_a, _, _ = self.teacher()
@@ -274,6 +314,9 @@ uvicorn.run('backend.app.main:app', host='127.0.0.1', port=int(os.environ['CHECK
             self.assertEqual(db.execute("SELECT school_id FROM users WHERE id=1").fetchone()[0], 'alpha')
             self.assertIsNone(db.execute("SELECT school_id FROM users WHERE username='teacher'").fetchone()[0])
             self.assertTrue(db.execute("SELECT password_hash FROM users WHERE username='legacy_teacher'").fetchone()[0].startswith('pbkdf2_sha256$'))
+            self.assertEqual(db.execute("SELECT role FROM users WHERE id=4").fetchone()[0], 'legacy_student')
+            self.assertEqual(db.execute("SELECT total_score FROM exam_sessions WHERE id='legacy-quick-session'").fetchone()[0], 12)
+        self.request(client, '/api/teacher/session/legacy-quick-session', expected=404)
         self.stop_server()
         self.start_server()
         legacy, _ = self.request(client, '/api/teacher/session/legacy-session')

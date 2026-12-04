@@ -11,7 +11,6 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Integer,
-    Index,
     String,
     Text,
     select,
@@ -23,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import declarative_base, relationship
 
 from backend.app.core.config import settings
-from backend.app.core.passwords import hash_password
 
 logger = logging.getLogger("database")
 
@@ -35,19 +33,16 @@ class School(Base):
 
     id = Column(String(64), primary_key=True)
     name = Column(String(160), nullable=False)
+    city = Column(String(100), nullable=True)
 
 
 class User(Base):
     __tablename__ = "users"
-    __table_args__ = (
-        Index("uq_student_school_identity", "school_id", "role", "full_name", "class_name", unique=True),
-    )
-
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(64), unique=True, index=True, nullable=False)
     password_hash = Column(String(128), nullable=False)
     full_name = Column(String(128), nullable=False)
-    role = Column(String(20), default="student", nullable=False)  # student, teacher
+    role = Column(String(20), default="student", nullable=False)
     class_name = Column(String(20), nullable=True)  # например "9-А"
     school_id = Column(String(64), ForeignKey("schools.id"), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
@@ -150,6 +145,10 @@ def migrate_school_column(connection):
     columns = {column["name"] for column in inspect(connection).get_columns("users")}
     if "school_id" not in columns:
         connection.execute(text("ALTER TABLE users ADD COLUMN school_id VARCHAR(64) REFERENCES schools(id)"))
+    if "city" not in {column["name"] for column in inspect(connection).get_columns("schools")}:
+        connection.execute(text("ALTER TABLE schools ADD COLUMN city VARCHAR(100)"))
+    # ФИО и класс больше не идентифицируют аккаунт. У однофамильцев могут быть разные логины.
+    connection.execute(text("DROP INDEX IF EXISTS uq_student_school_identity"))
     for index in User.__table__.indexes:
         index.create(connection, checkfirst=True)
 
@@ -165,13 +164,18 @@ async def init_db():
             school = await session.get(School, configured.id)
             if school:
                 school.name = configured.name
+                school.city = configured.city
             else:
-                session.add(School(id=configured.id, name=configured.name))
+                session.add(School(id=configured.id, name=configured.name, city=configured.city))
         await session.flush()
         if settings.legacy_school_id:
             # Стандартный teacher/teacher123 не получает доступ к данным школы.
             await session.execute(
-                update(User).where(User.school_id.is_(None), User.username != "teacher")
+                update(User).where(User.school_id.is_(None), User.username != "teacher", User.role.in_(("student", "teacher")))
                 .values(school_id=settings.legacy_school_id)
             )
+        # Старые профили без пароля нельзя присвоить новой регистрацией или открыть старой cookie.
+        await session.execute(update(User).where(
+            User.role == "student", User.password_hash == "!student-no-password",
+        ).values(role="legacy_student"))
         await session.commit()

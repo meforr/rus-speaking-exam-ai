@@ -21,14 +21,17 @@ load_dotenv(override=False)
 class SchoolRegistration(BaseModel):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
     name: str = Field(min_length=2, max_length=160)
+    city: Optional[str] = Field(default=None, min_length=2, max_length=100)
     teacher_code: SecretStr
 
-    @field_validator("name")
+    @field_validator("name", "city")
     @classmethod
     def clean_name(cls, value):
+        if value is None:
+            return None
         value = value.strip()
         if len(value) < 2:
-            raise ValueError("Укажите название школы")
+            raise ValueError("Укажите название школы или города")
         return value
 
     @field_validator("teacher_code")
@@ -49,7 +52,8 @@ class Settings(BaseModel):
 
     gemini_api_key: Optional[str] = Field(default_factory=lambda: os.getenv("GEMINI_API_KEY"))
     gemini_model: str = Field(default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
-    ai_provider: Literal["gemini", "qwen"] = Field(default_factory=lambda: os.getenv("AI_PROVIDER", "gemini").strip().lower())
+    ai_provider: Literal["gemini", "qwen", "aitunnel"] = Field(default_factory=lambda: os.getenv("AI_PROVIDER", "gemini").strip().lower())
+    aitunnel_api_key: Optional[str] = Field(default_factory=lambda: os.getenv("AITUNNEL_API_KEY"))
     qwen_api_key: Optional[str] = Field(default_factory=lambda: os.getenv("DASHSCOPE_API_KEY"))
     qwen_model: str = Field(default_factory=lambda: os.getenv("QWEN_MODEL", "qwen3.8-omni-flash"))
     qwen_base_url: str = Field(default_factory=lambda: os.getenv("QWEN_BASE_URL", "").strip())
@@ -78,7 +82,8 @@ class Settings(BaseModel):
         default_factory=lambda: os.getenv("JWT_SECRET_KEY", "rus-speaking-exam-ai-secret-2027")
     )
     schools: list[SchoolRegistration] = Field(
-        default_factory=lambda: json.loads(os.getenv("SCHOOLS_JSON", "[]"))
+        default_factory=lambda: json.loads(os.getenv("SCHOOLS_JSON", "[]")),
+        validate_default=True,
     )
     legacy_school_id: Optional[str] = Field(default_factory=lambda: os.getenv("LEGACY_SCHOOL_ID") or None)
     cookie_secure: bool = Field(

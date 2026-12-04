@@ -38,7 +38,8 @@ async def get_teacher_classes(
         sess_res = await db.execute(
             select(func.count(ExamSession.id), func.sum(ExamSession.is_passed))
             .join(User, User.id == ExamSession.student_id)
-            .where(User.school_id == current_teacher["school_id"], User.class_name == c_name, ExamSession.status == "completed")
+            .where(User.role == "student", User.school_id == current_teacher["school_id"],
+                   User.class_name == c_name, ExamSession.status == "completed")
         )
         sess_data = sess_res.first()
         total_exams = sess_data[0] or 0

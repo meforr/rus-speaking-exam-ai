@@ -1,7 +1,7 @@
 import asyncio
 import datetime
 import hmac
-import uuid
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -20,20 +20,6 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 _DUMMY_HASH = hash_password("unused-login-timing-value")
 
 
-class QuickStudentRequest(BaseModel):
-    full_name: str = Field(..., min_length=2, max_length=120)
-    class_name: str = Field(..., min_length=1, max_length=20)
-    school_id: str = Field(..., min_length=1, max_length=64)
-
-    @field_validator("full_name", "class_name")
-    @classmethod
-    def clean_text(cls, value):
-        value = value.strip()
-        if not value:
-            raise ValueError("Заполните поле")
-        return value
-
-
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
@@ -43,12 +29,11 @@ class InvitationRequest(BaseModel):
     invitation_code: str = Field(min_length=1, max_length=256)
 
 
-class RegisterTeacherRequest(InvitationRequest):
+class RegistrationRequest(BaseModel):
     full_name: str = Field(min_length=2, max_length=120)
     username: str = Field(min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
     school_id: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=8, max_length=128)
-    password_confirmation: str = Field(min_length=8, max_length=128)
 
     @field_validator("full_name")
     @classmethod
@@ -62,6 +47,26 @@ class RegisterTeacherRequest(InvitationRequest):
     @classmethod
     def normalize_username(cls, value):
         return value.lower()
+
+
+class RegisterStudentRequest(RegistrationRequest):
+    city: str = Field(min_length=2, max_length=100)
+    class_name: str = Field(min_length=1, max_length=20)
+
+    @field_validator("class_name")
+    @classmethod
+    def normalize_class(cls, value):
+        value = value.strip().upper()
+        if not value:
+            raise ValueError("Укажите класс")
+        match = re.fullmatch(r"(\d{1,2})\s*[-–—]?\s*([А-ЯЁA-Z])", value)
+        if match:
+            return f"{match[1]}-{match[2]}"
+        return value
+
+
+class RegisterTeacherRequest(RegistrationRequest, InvitationRequest):
+    password_confirmation: str = Field(min_length=8, max_length=128)
 
     @model_validator(mode="after")
     def matching_passwords(self):
@@ -105,7 +110,7 @@ def authenticated_response(user: User, school: School, response: Response) -> Au
 @router.get("/schools")
 async def list_schools():
     # В открытом списке нет кодов приглашения.
-    return {"schools": [{"id": school.id, "name": school.name} for school in settings.schools]}
+    return {"schools": [{"id": school.id, "name": school.name, "city": school.city} for school in settings.schools]}
 
 
 @router.post("/resolve-school")
@@ -119,11 +124,26 @@ async def register_teacher(req: RegisterTeacherRequest, response: Response, db: 
     school_config = school_from_code(req.invitation_code)
     if req.school_id != school_config.id:
         field_error("school_id", "Выбранная школа не соответствует коду приглашения.")
+    return await register_account(req, response, db, role="teacher")
+
+
+@router.post("/register-student", response_model=AuthResponse, status_code=201)
+async def register_student(req: RegisterStudentRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    if not any(school.city == req.city for school in settings.schools):
+        field_error("city", "Выберите город из списка.")
+    if not any(school.id == req.school_id and school.city == req.city for school in settings.schools):
+        field_error("school_id", "Выберите школу в указанном городе.")
+    return await register_account(req, response, db, role="student", class_name=req.class_name)
+
+
+async def register_account(
+    req: RegistrationRequest, response: Response, db: AsyncSession, *, role: str, class_name: str | None = None,
+):
     existing = await db.scalar(select(User.id).where(func.lower(User.username) == req.username))
     if existing:
         field_error("username", "Этот логин уже занят. Выберите другой.", 409)
     user = User(
-        username=req.username, full_name=req.full_name, role="teacher", school_id=school_config.id,
+        username=req.username, full_name=req.full_name, role=role, school_id=req.school_id, class_name=class_name,
         password_hash=await asyncio.to_thread(hash_password, req.password),
     )
     db.add(user)
@@ -137,42 +157,21 @@ async def register_teacher(req: RegisterTeacherRequest, response: Response, db: 
     return authenticated_response(user, school, response)
 
 
-@router.post("/quick-student", response_model=AuthResponse)
-async def quick_student_login(req: QuickStudentRequest, response: Response, db: AsyncSession = Depends(get_db)):
-    if req.school_id not in {school.id for school in settings.schools}:
-        field_error("school_id", "Выберите школу из списка.")
-    name, class_name = req.full_name.strip(), req.class_name.strip().upper()
-    if len(name) < 2:
-        field_error("full_name", "Укажите фамилию и имя.")
-    query = select(User).where(
-        User.role == "student", User.school_id == req.school_id,
-        User.full_name == name, User.class_name == class_name,
-    )
-    user = await db.scalar(query)
-    if not user:
-        user = User(
-            username=f"st_{uuid.uuid4().hex}", password_hash="!student-no-password",
-            full_name=name, role="student", class_name=class_name, school_id=req.school_id,
-        )
-        db.add(user)
-        try:
-            await db.commit()
-        except IntegrityError:
-            await db.rollback()
-            user = await db.scalar(query)
-            if user is None:
-                raise
-        await db.refresh(user)
-    school = await db.get(School, user.school_id)
-    return authenticated_response(user, school, response)
-
-
 @router.post("/login", response_model=AuthResponse)
 async def login(req: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    return await login_account(req, response, db, role="teacher")
+
+
+@router.post("/login-student", response_model=AuthResponse)
+async def login_student(req: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    return await login_account(req, response, db, role="student")
+
+
+async def login_account(req: LoginRequest, response: Response, db: AsyncSession, *, role: str):
     username = req.username.strip()
-    user = await db.scalar(select(User).where(User.username == username, User.role == "teacher"))
+    user = await db.scalar(select(User).where(User.username == username, User.role == role))
     if not user:
-        user = await db.scalar(select(User).where(User.username == username.lower(), User.role == "teacher"))
+        user = await db.scalar(select(User).where(User.username == username.lower(), User.role == role))
     valid = await asyncio.to_thread(verify_password, req.password, user.password_hash if user else _DUMMY_HASH)
     if not user or not valid or not user.school_id:
         raise HTTPException(status_code=401, detail="Неверный логин или пароль")

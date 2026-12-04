@@ -9,7 +9,7 @@ import shutil
 from sqlalchemy import delete, func, select
 
 from backend.app.core.config import settings
-from backend.app.core.database import async_session_maker, DialogueAnswer, ExamSession, TaskAttempt
+from backend.app.core.database import async_session_maker, DialogueAnswer, ExamSession, TaskAttempt, User
 
 logger = logging.getLogger("retention")
 RETENTION_DAYS = 14
@@ -74,6 +74,11 @@ async def cleanup_expired_data(*, session_factory=None, recordings_dir=None, now
             await db.commit()
             removed_sessions += 1
         live_ids = set(await db.scalars(select(ExamSession.id)))
+        await db.execute(delete(User).where(
+            User.role == "guest", User.created_at <= cutoff,
+            ~select(ExamSession.id).where(ExamSession.student_id == User.id).exists(),
+        ))
+        await db.commit()
     # Тренировки и оставшиеся файлы заменённых/удалённых работ не должны
     # оставаться в файловом хранилище бессрочно.
     if base.is_dir():

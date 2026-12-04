@@ -14,7 +14,7 @@ from backend.app.api.deps import (
     get_ai_evaluator,
     get_dsp_analyzer,
     get_storage_service,
-    get_current_user_optional,
+    get_exam_user_optional,
     accessible_exam,
 )
 from backend.app.services.task_repository import TaskRepository
@@ -77,7 +77,7 @@ async def evaluate_reading_task(
     ai_evaluator: AIEvaluator = Depends(get_ai_evaluator),
     dsp_analyzer: DSPAnalyzer = Depends(get_dsp_analyzer),
     storage: StorageService = Depends(get_storage_service),
-    user: Optional[dict] = Depends(get_current_user_optional),
+    user: Optional[dict] = Depends(get_exam_user_optional),
 ):
     """Оценивание Задания 1: Выразительное чтение вслух (макс 3 балла, Ч1-Ч3)"""
     if session_id:
@@ -114,6 +114,7 @@ async def evaluate_reading_task(
                 audio_mime=mime_type,
                 task_content=task.content,
                 task_instructions=task.instructions,
+                practice=not session_id,
             )
         except AIConnectionError as e:
             logger.error(f"Сбой связи с ИИ при проверке чтения: {e}")
@@ -183,7 +184,7 @@ async def evaluate_dialogue_step(
     ai_evaluator: AIEvaluator = Depends(get_ai_evaluator),
     dsp_analyzer: DSPAnalyzer = Depends(get_dsp_analyzer),
     storage: StorageService = Depends(get_storage_service),
-    user: Optional[dict] = Depends(get_current_user_optional),
+    user: Optional[dict] = Depends(get_exam_user_optional),
 ):
     """Пошаговое оценивание одного вопроса беседы (Задание 2, макс 1 балл за вопрос)"""
     if session_id:
@@ -341,7 +342,7 @@ async def evaluate_monologue_task(
     ai_evaluator: AIEvaluator = Depends(get_ai_evaluator),
     dsp_analyzer: DSPAnalyzer = Depends(get_dsp_analyzer),
     storage: StorageService = Depends(get_storage_service),
-    user: Optional[dict] = Depends(get_current_user_optional),
+    user: Optional[dict] = Depends(get_exam_user_optional),
 ):
     """Оценивание Задания 3: Монологическое высказывание (макс 3 балла, М1-М2)"""
     if session_id:

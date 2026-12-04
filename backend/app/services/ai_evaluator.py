@@ -8,7 +8,7 @@ from google import genai
 from google.genai import types, errors
 
 from backend.app.core.config import settings
-from backend.app.services.qwen_client import QwenClient, QwenAPIError
+from backend.app.services.qwen_client import AITUNNEL_MODEL, QwenClient, QwenAPIError
 from backend.app.prompts.fipi_2027 import (
     FIPI_2027_SYSTEM_PROMPT,
     get_reading_prompt_2027,
@@ -40,16 +40,25 @@ class AIEvaluator:
     def __init__(self):
         self.client: Optional[genai.Client | QwenClient] = None
         self.provider = settings.ai_provider
-        self.provider_name = "Qwen (Alibaba Model Studio)" if self.provider == "qwen" else "Google Gemini"
-        self.model_name: str = settings.qwen_model if self.provider == "qwen" else settings.gemini_model
+        self.provider_name, self.model_name = {
+            "qwen": ("Qwen (Alibaba Model Studio)", settings.qwen_model),
+            "aitunnel": ("Qwen (AITUNNEL)", AITUNNEL_MODEL),
+            "gemini": ("Google Gemini", settings.gemini_model),
+        }[self.provider]
         self.available: bool = False
         self.init_error: Optional[str] = None
         self._init_client()
 
     def _init_client(self):
-        if self.provider == "qwen":
+        if self.provider in ("qwen", "aitunnel"):
             try:
-                self.client = QwenClient(settings.qwen_api_key, settings.qwen_base_url, self.model_name, settings.get_proxy_url())
+                if self.provider == "aitunnel":
+                    self.client = QwenClient(
+                        settings.aitunnel_api_key, "https://api.aitunnel.ru/v1", self.model_name,
+                        aitunnel=True,
+                    )
+                else:
+                    self.client = QwenClient(settings.qwen_api_key, settings.qwen_base_url, self.model_name, settings.get_proxy_url())
                 self.available = True
                 self.init_error = None
             except ValueError as exc:
@@ -108,7 +117,7 @@ class AIEvaluator:
         """Ограниченные повторы только временных ошибок, с увеличением пауз."""
         for attempt in range(len(RETRY_DELAYS_SEC) + 1):
             try:
-                if self.provider == "qwen":
+                if isinstance(self.client, QwenClient):
                     audio = contents[2].inline_data
                     return await asyncio.to_thread(
                         self.client.generate_content, system_prompt=contents[0], user_prompt=contents[1],
@@ -144,11 +153,24 @@ class AIEvaluator:
         audio_mime: str,
         task_content: str,
         task_instructions: str = "",
+        *,
+        practice: bool = False,
     ) -> Dict[str, Any]:
         """Оценивание Задания 1: Выразительное чтение вслух (макс 3 балла)"""
-        user_prompt = get_reading_prompt_2027(task_content, task_instructions)
+        user_prompt = get_reading_prompt_2027(task_content, task_instructions, practice=practice)
         result = await self._call_gemini_audio(audio_bytes, audio_mime, user_prompt, max_score=3)
-        return self._validate_result(result, ("Ч1", "Ч2", "Ч3"))
+        result = self._validate_result(result, ("Ч1", "Ч2", "Ч3"))
+        if practice:
+            major_omissions = result.pop("major_omissions", None)
+            if type(major_omissions) is not bool:
+                raise AIConnectionError("Не удалось проверить, полностью ли прочитан текст. Повторите проверку.")
+            if major_omissions:
+                result["score"] = 0
+                result["feedback"] = "Вы пропустили значительную часть текста. Чтение не засчитано. Попробуйте прочитать текст целиком."
+                for criterion in result["criteria"].values():
+                    criterion["score"] = 0
+                    criterion["comment"] = "Чтение не засчитано из-за большого пропуска текста."
+        return result
 
     async def evaluate_dialogue_question(
         self,
@@ -282,7 +304,10 @@ class AIEvaluator:
                     or not isinstance(item.get("comment"), str) or not item["comment"].strip()):
                 raise AIConnectionError(f"AI-сервис вернул некорректную оценку или пояснение {code}")
             item.update(name=name, max_score=limit)
-        if sum(criteria[code]["score"] for code in codes) != data["score"]:
+        total = sum(criteria[code]["score"] for code in codes)
+        if self.provider == "aitunnel":
+            data["score"] = total
+        elif total != data["score"]:
             raise AIConnectionError("Сумма баллов по критериям не совпадает с итоговой оценкой")
         data["max_score"] = maximum
         return data

@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 
 from backend.app.core.config import settings
 from backend.app.core.database import init_db, get_db
-from backend.app.api.deps import get_current_user_optional, accessible_exam
+from backend.app.api.deps import get_exam_user_optional, accessible_exam
 from backend.app.api import api_router
 from backend.app.services.retention import retention_loop
 
@@ -75,7 +75,7 @@ app.mount("/static", StaticFiles(directory=static_dir), name="static")
 async def serve_recording(
     storage_path: str,
     db: AsyncSession = Depends(get_db),
-    user: dict | None = Depends(get_current_user_optional),
+    user: dict | None = Depends(get_exam_user_optional),
 ):
     parts = storage_path.split("/")
     base = settings.recordings_dir.resolve()
